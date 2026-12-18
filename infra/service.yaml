@@ -230,7 +230,6 @@ Resources:
       Tags: [{Key: Owner, Value: !Ref Owner}]
   ServiceSchedule:
     Type: AWS::ApplicationAutoScaling::ScalableTarget
-    DependsOn: Service
     Properties:
       ServiceNamespace: ecs
       ScalableDimension: ecs:service:DesiredCount
