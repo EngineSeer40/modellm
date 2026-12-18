@@ -20,7 +20,11 @@ Parameters:
     Description: Exact inference-profile ARNs AND all destination foundation-model ARNs resolved by the operator
   LiveEnabled: {Type: String, Default: 'true', AllowedValues: ['true', 'false']}
   CostExperiments: {Type: String, Default: 'conceptual_guidance,conceptual_cache,early_finding_validation,small_analysis_previews,offload_analysis,offload_finding'}
-  DesiredCount: {Type: Number, Default: 1, AllowedValues: [0, 1]}
+  DesiredCount:
+    Type: Number
+    Default: 0
+    AllowedValues: [0, 1]
+    Description: Initial count; deployment automation selects 1 from 08:00 to 20:00 AEST and 0 otherwise.
   DailyRuns: {Type: Number, Default: 20, MinValue: 1}
   CooldownSeconds: {Type: Number, Default: 60, MinValue: 1}
   RunSeconds: {Type: Number, Default: 1800, MinValue: 1}
@@ -224,6 +228,28 @@ Resources:
           Subnets: !Ref PublicSubnets
           SecurityGroups: [!Ref TaskSecurityGroup]
       Tags: [{Key: Owner, Value: !Ref Owner}]
+  ServiceSchedule:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    DependsOn: Service
+    Properties:
+      ServiceNamespace: ecs
+      ScalableDimension: ecs:service:DesiredCount
+      ResourceId: !Join ['', ['service/', !Ref Cluster, '/', !GetAtt Service.Name]]
+      MinCapacity: 0
+      MaxCapacity: 1
+      ScheduledActions:
+        - ScheduledActionName: modellm-aest-open
+          Schedule: 'cron(0 8 * * ? *)'
+          Timezone: Australia/Brisbane
+          ScalableTargetAction:
+            MinCapacity: 1
+            MaxCapacity: 1
+        - ScheduledActionName: modellm-aest-close
+          Schedule: 'cron(0 20 * * ? *)'
+          Timezone: Australia/Brisbane
+          ScalableTargetAction:
+            MinCapacity: 0
+            MaxCapacity: 0
   Budget:
     Type: AWS::Budgets::Budget
     Condition: BudgetNotification

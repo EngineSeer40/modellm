@@ -144,9 +144,24 @@ Resources:
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/ecs.amazonaws.com/AWSServiceRoleForECS*'
                   - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/elasticloadbalancing.amazonaws.com/AWSServiceRoleForElasticLoadBalancing*'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/ecs.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_ECSService'
                 Condition:
                   StringEquals:
-                    iam:AWSServiceName: [ecs.amazonaws.com, elasticloadbalancing.amazonaws.com]
+                    iam:AWSServiceName: [ecs.amazonaws.com, elasticloadbalancing.amazonaws.com, ecs.application-autoscaling.amazonaws.com]
+              - Effect: Allow
+                Action:
+                  - application-autoscaling:RegisterScalableTarget
+                  - application-autoscaling:DeregisterScalableTarget
+                  - application-autoscaling:DescribeScalableTargets
+                  - application-autoscaling:DescribeScheduledActions
+                  - application-autoscaling:PutScheduledAction
+                  - application-autoscaling:DeleteScheduledAction
+                  - application-autoscaling:ListTagsForResource
+                  - application-autoscaling:TagResource
+                  - application-autoscaling:UntagResource
+                Resource: '*'
+                Condition:
+                  StringEquals: {aws:RequestedRegion: !Ref 'AWS::Region'}
               - Effect: Allow
                 Action:
                   - ecs:CreateCluster
