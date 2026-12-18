@@ -98,7 +98,7 @@ With `MODELLM_PROD=true`, live runs default to disabled unless `MODELLM_LIVE_ENA
 
 ## Deploy to ECS
 
-The container and CloudFormation templates deploy one Streamlit process on one ECS Fargate task behind an HTTPS application load balancer. Follow [infra/README.md](infra/README.md) for AWS prerequisites, IAM roles, GitHub configuration, container checks and release instructions. [infra/parameters.json.example](infra/parameters.json.example) contains placeholders for deployment parameters.
+The container and CloudFormation templates deploy one Streamlit process on one ECS Fargate task, reached through a Cloudflare tunnel (a `cloudflared` sidecar; no load balancer). Follow [infra/README.md](infra/README.md) for AWS prerequisites, IAM roles, GitHub configuration, container checks and release instructions. [infra/parameters.json.example](infra/parameters.json.example) contains placeholders for deployment parameters.
 
 The existing **Deploy production** workflow runs after a PR from `dev` into `master` is merged, or manually from `master`. Its GitHub environments are `release-build` and `production`.
 
