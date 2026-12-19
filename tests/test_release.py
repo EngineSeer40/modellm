@@ -257,7 +257,7 @@ def test_live_access_is_public_when_enabled(tmp_path, monkeypatch, prod, live_en
     app = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py").run(timeout=15)
     try:
         assert not app.exception
-        assert [tab.label for tab in app.tabs] == ["Run", "Results", "Data Model", "Technical Details"]
+        assert [tab.label for tab in app.tabs] == ["Run", "1 · Data", "2 · What the agent noticed", "3 · The model", "4 · Why it's built this way", "5 · Analysis", "Inspect"]
         assert bool(app.get("file_uploader")) == (live_enabled == "true")
         assert "result" not in app.session_state
         assert not any("example" in button.label.lower() for button in app.button)

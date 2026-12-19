@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-CONTRACT_VERSION = 4
+CONTRACT_VERSION = 5
 
 
 class Contract(BaseModel):
@@ -189,12 +189,46 @@ class FactPlan(Contract):
     )
 
 
+class SummaryCard(Contract):
+    headline: str = Field(
+        description="Plain English, 15 words or fewer, readable by a non-specialist"
+    )
+    detail: str = Field(description="The plain explanation behind the headline")
+
+
+class FactNote(Contract):
+    fact: str = Field(description="The fact model name")
+    headline: str = Field(
+        description="Plain English, 15 words or fewer, saying what this fact records"
+    )
+
+
+class PlanSummary(Contract):
+    question: str = Field(
+        description="One-line plain-English summary of the business question"
+    )
+    observations: list[SummaryCard] = Field(
+        description="What you noticed in the source data that shaped the model"
+    )
+    assumptions: list[SummaryCard] = Field(
+        description="The plan's assumptions restated as headlines: same items, same order, detail is the plain explanation. Adds no new caveats."
+    )
+    open_questions: list[SummaryCard] = Field(
+        description="The plan's unresolved_questions restated as headlines: same items, same order, detail is the plain explanation. Adds no new caveats."
+    )
+    fact_notes: list[FactNote] = Field(description="One entry per fact")
+
+
 class ConceptualPlan(Contract):
     business_processes: list[BusinessProcessPlan]
     dimensions: list[DimensionPlan]
     facts: list[FactPlan]
     assumptions: list[str] = Field(description="Chosen interpretations materially affecting the proposed model or safe analytical use, with affected model/field and consequence; not observed facts, request overrides or repetitions of field/link semantics. Empty list if none.")
     unresolved_questions: list[str] = Field(description="Unsettled uncertainty materially affecting model grain, keys, relationships, field meaning or safe analytical use; state the affected model/field and consequence. No hypothetical enrichment, repeated field/link caveats or request-only analytical choices. Empty list if none.")
+    summary: PlanSummary | None = Field(
+        default=None,
+        description="Plain-English restatement for a non-specialist reader; not a modelling decision",
+    )
 
 
 # ----------------------

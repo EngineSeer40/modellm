@@ -107,3 +107,14 @@ def test_tracker_failure_preserves_terminal_record(workflow_case, monkeypatch):
     import json
     assert json.loads((Path(state["run_dir"]) / "result.json").read_text()) == state
     assert not (Path(state["run_dir"]) / "input").exists()
+
+
+def test_plan_summary_is_persisted_inside_plan(workflow_case, monkeypatch):
+    base = agents.conceptual()
+    plan = type(base).model_validate({**base.model_dump(), 'summary': {
+        'question': 'How do accounts compare?', 'observations': [], 'assumptions': [], 'open_questions': [],
+        'fact_notes': [{'fact': 'fact_events', 'headline': 'One row per event'}]}})
+    monkeypatch.setattr(agents, 'conceptual', lambda *args, **kwargs: plan)
+    result = run(workflow_case.paths, 'Compare accounts', workflow_case.root)
+    assert result['status'] == 'complete', result.get('error')
+    assert result['plan']['summary']['fact_notes'][0]['fact'] == 'fact_events'
