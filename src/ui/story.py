@@ -8,7 +8,7 @@ from typing import Any
 from src.ui.progress import duration_label
 
 
-# Stage strings are shared interfaces (application_flow.md, coupling map). Each stage belongs to one agent.
+# Stage strings are shared interfaces. Each stage belongs to one agent.
 AGENTS = (
     {"name": "Modeller", "model_key": "model_id",
      "stages": ("loading data", "profiling data", "inferring relationships", "conceptual modelling"),
