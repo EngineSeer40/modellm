@@ -163,7 +163,7 @@ def render_run(state: RunState | None, *, saved=False):
     if not _live_access(manager.settings):
         return
     st.html(
-        '<div>1. <span style="color: #7dd3fc">Upload</span> 2–6 related datasets and describe what you would like ModeLLM to analyse<br>'
+        '<div>1. <span style="color: #7dd3fc">Upload</span> 2–6 related datasets and describe what you would like FactFlow to analyse<br>'
         '2. OR load a <span style="color: #fb923c">demo data</span> set<br>'
         '3. Press <span style="color: #f87171">Start Modelling</span><br>'
         "4. When finished, you can view the transformed data and visualisation plots with the tabs above.<br><br>"
@@ -263,7 +263,7 @@ def render_run(state: RunState | None, *, saved=False):
 
 def render_app(*, saved_run=None):
     st.set_option("client.toolbarMode", "viewer")
-    st.set_page_config(page_title="ModeLLM", layout="wide")
+    st.set_page_config(page_title="FactFlow", layout="wide")
     if saved_run is not None:
         if st.session_state.get("_saved_run_source") != saved_run:
             try:
@@ -375,17 +375,17 @@ def render_app(*, saved_run=None):
           [data-testid="stMainMenuItem-recordScreencast"] {display:none;}
         </style>
         <a href="https://github.com/EngineSeer40/modellm/" target="_blank"
-           rel="noopener noreferrer" aria-label="ModeLLM on GitHub" title="ModeLLM on GitHub"
+           rel="noopener noreferrer" aria-label="FactFlow on GitHub" title="FactFlow on GitHub"
            style="position:fixed;top:0.85rem;right:3.75rem;z-index:999999;color:inherit;line-height:0;">
           <span aria-hidden="true" style="display:inline-block;width:24px;height:24px;
                 background-color:currentColor;mask:url(data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJjdXJyZW50Q29sb3IiIGFyaWEtaGlkZGVuPSJ0cnVlIj4KICAgICAgICAgICAgPHBhdGggZD0iTTEyIC4yOTdhMTIgMTIgMCAwIDAtMy43OTMgMjMuMzg1Yy42LjExMS44Mi0uMjYxLjgyLS41Nzd2LTIuMjM0Yy0zLjMzOC43MjYtNC4wNDMtMS40MTYtNC4wNDMtMS40MTYtLjU0Ni0xLjM4Ny0xLjMzMy0xLjc1Ni0xLjMzMy0xLjc1Ni0xLjA5LS43NDUuMDgzLS43MjkuMDgzLS43MjkgMS4yMDUuMDg1IDEuODM5IDEuMjM3IDEuODM5IDEuMjM3IDEuMDcxIDEuODM1IDIuODA5IDEuMzA1IDMuNDk1Ljk5OC4xMDgtLjc3Ni40MTktMS4zMDUuNzYyLTEuNjA1LTIuNjY1LS4zMDUtNS40NjctMS4zMzQtNS40NjctNS45MzEgMC0xLjMxLjQ2OS0yLjM4MSAxLjIzNi0zLjIyMS0uMTI0LS4zMDMtLjUzNi0xLjUyNC4xMTctMy4xNzYgMCAwIDEuMDA4LS4zMjMgMy4zMDEgMS4yM0ExMS41MiAxMS41MiAwIDAgMSAxMiA2LjA5OGMxLjAxOS4wMDUgMi4wNDUuMTM4IDMuMDAzLjQwNCAyLjI5MS0xLjU1MyAzLjI5Ny0xLjIzIDMuMjk3LTEuMjMuNjU1IDEuNjUyLjI0MyAyLjg3My4xMiAzLjE3Ni43Ny44NCAxLjIzNSAxLjkxMSAxLjIzNSAzLjIyMSAwIDQuNjA5LTIuODA3IDUuNjI0LTUuNDc5IDUuOTIxLjQzMS4zNzIuODE1IDEuMTAyLjgxNSAyLjIyMnYzLjI5M2MwIC4zMTkuMjE2LjY5NC44MjUuNTc2QTEyLjAwMSAxMi4wMDEgMCAwIDAgMTIgLjI5N3oiLz4KICAgICAgICAgIDwvc3ZnPg==) center / contain no-repeat;
                 -webkit-mask:url(data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJjdXJyZW50Q29sb3IiIGFyaWEtaGlkZGVuPSJ0cnVlIj4KICAgICAgICAgICAgPHBhdGggZD0iTTEyIC4yOTdhMTIgMTIgMCAwIDAtMy43OTMgMjMuMzg1Yy42LjExMS44Mi0uMjYxLjgyLS41Nzd2LTIuMjM0Yy0zLjMzOC43MjYtNC4wNDMtMS40MTYtNC4wNDMtMS40MTYtLjU0Ni0xLjM4Ny0xLjMzMy0xLjc1Ni0xLjMzMy0xLjc1Ni0xLjA5LS43NDUuMDgzLS43MjkuMDgzLS43MjkgMS4yMDUuMDg1IDEuODM5IDEuMjM3IDEuODM5IDEuMjM3IDEuMDcxIDEuODM1IDIuODA5IDEuMzA1IDMuNDk1Ljk5OC4xMDgtLjc3Ni40MTktMS4zMDUuNzYyLTEuNjA1LTIuNjY1LS4zMDUtNS40NjctMS4zMzQtNS40NjctNS45MzEgMC0xLjMxLjQ2OS0yLjM4MSAxLjIzNi0zLjIyMS0uMTI0LS4zMDMtLjUzNi0xLjUyNC4xMTctMy4xNzYgMCAwIDEuMDA4LS4zMjMgMy4zMDEgMS4yM0ExMS41MiAxMS41MiAwIDAgMSAxMiA2LjA5OGMxLjAxOS4wMDUgMi4wNDUuMTM4IDMuMDAzLjQwNCAyLjI5MS0xLjU1MyAzLjI5Ny0xLjIzIDMuMjk3LTEuMjMuNjU1IDEuNjUyLjI0MyAyLjg3My4xMiAzLjE3Ni43Ny44NCAxLjIzNSAxLjkxMSAxLjIzNSAzLjIyMSAwIDQuNjA5LTIuODA3IDUuNjI0LTUuNDc5IDUuOTIxLjQzMS4zNzIuODE1IDEuMTAyLjgxNSAyLjIyMnYzLjI5M2MwIC4zMTkuMjE2LjY5NC44MjUuNTc2QTEyLjAwMSAxMi4wMDEgMCAwIDAgMTIgLjI5N3oiLz4KICAgICAgICAgIDwvc3ZnPg==) center / contain no-repeat;"></span>
         </a>
     """)
-    st.title("ModeL:primary[LM]")
+    st.title("Fact:primary[Flow]")
     st.caption(
-        "Give it a few related files and a business question. An agent designs and tests a data model, "
-        "answers with charts, and shows every decision it made."
+        "Give it a few related files and a business question. Four AI agents design and test a data model, "
+        "answer with charts, and show every decision they made."
     )
     if saved_run is not None:
         st.caption(

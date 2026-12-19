@@ -1,6 +1,6 @@
-# ModeLLM
+# FactFlow
 
-ModeLLM turns a few related data files and a business question into a dimensional data model and a dashboard of charts.
+FactFlow turns a few related data files and a business question into a dimensional data model and a dashboard of charts.
 
 Four AI agents work in sequence, and each one's output is checked before the next starts:
 

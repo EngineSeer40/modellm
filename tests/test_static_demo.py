@@ -130,3 +130,55 @@ def test_data_paths_in_record_text_do_not_reach_output(tmp_path):
         path = out / name
         assert not path.exists() or "/data/runs" not in path.read_text()
     assert "[path]" in (out / "index.html").read_text()
+
+
+def test_a_second_export_removes_the_first_demos_files_and_keeps_others(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    for name in ("chart-9-9.json", "diagram-old.html", "CNAME"):
+        (out / name).write_text("x")
+    export(run_folder(tmp_path), out)
+    assert not (out / "chart-9-9.json").exists() and not (out / "diagram-old.html").exists()
+    assert (out / "CNAME").exists() and (out / "index.html").exists()
+
+
+def test_a_run_without_cards_warns_but_exports(tmp_path, capsys):
+    from src.ui.static_demo import main
+    plan = record()["plan"]
+    del plan["summary"]
+    run = run_folder(tmp_path, plan=plan)
+    assert main([str(run), str(tmp_path / "out")]) == 0
+    assert "raw agent text" in capsys.readouterr().err and (tmp_path / "out" / "index.html").exists()
+
+
+def test_the_command_lists_the_files_whose_rows_are_shown(tmp_path, capsys):
+    import duckdb
+    from src.ui.static_demo import main
+    run = run_folder(tmp_path, raw_names=["orders"])
+    with duckdb.connect(str(run / "modellm.duckdb")) as con:
+        con.execute("CREATE SCHEMA raw")
+        con.execute("CREATE TABLE raw.orders AS SELECT 1 AS id")
+    assert main([str(run), str(tmp_path / "out")]) == 0
+    assert "check that they may be public: orders" in capsys.readouterr().out
+
+
+def test_local_paths_in_a_chart_file_are_removed(tmp_path):
+    import plotly.graph_objects as go
+    run = run_folder(tmp_path, analysis={"analyses": [{"title": "Sales", "concept_id": "sales"}]},
+                     charts=[{"result_index": 0, "title": "A", "file": "chart_0_0.json"}])
+    (run / "chart_0_0.json").write_text(go.Figure(go.Bar(x=["/home/me/secret/a.csv"], y=[1])).to_json())
+    out = export(run, tmp_path / "out").parent
+    text = (out / "chart-0-0.json").read_text()
+    assert "/home/" not in text and "[path]" in text
+
+
+def test_every_file_the_page_refers_to_is_in_the_output_folder(tmp_path):
+    import re
+    out = export_record(tmp_path)
+    html = (out / "index.html").read_text()
+    refs = set(re.findall(r'(?:href|src)="([^"#:]+)"', html)) | set(re.findall(r'data-(?:dark|light)="([^"]+)"', html))
+    refs |= set(re.findall(r'url\("([^"]+)"\)', (out / "style.css").read_text()))
+    assert {"style.css", "app.js", "source-sans.woff2"} <= refs
+    assert all((out / ref).is_file() for ref in refs)
+    assert (out / "source-sans-OFL.txt").is_file() and (out / "preview.png").is_file()
+    assert 'content="https://factflow.blaym.io/preview.png"' in html and "map.style" not in (out / "app.js").read_text()

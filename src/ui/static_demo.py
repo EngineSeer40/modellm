@@ -4,7 +4,9 @@ The page is built from `story.py` like the app. Fields are selected one by one: 
 so local paths, the session owner and settings cannot reach the output."""
 
 import argparse
+import json
 import re
+import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -27,12 +29,13 @@ from src.ui.story import (agent_groups, agent_log, analysis_sections, data_test_
                           metrics, model_rows, source_files, story_cards, target_model)
 
 ASSETS = Path(__file__).parent / "demo_assets"
-FILES = ("style.css", "app.js")
+FILES = ("style.css", "app.js", "source-sans-OFL.txt")
+BINARY_FILES = ("source-sans.woff2", "preview.png")
 TABS = ("1 · Data", "2 · What the agent noticed", "3 · The model", "4 · Why it's built this way",
         "5 · Analysis", "Inspect")
-TITLE = "ModeLLM: a saved run"
-PITCH = ("Give it a few related files and a business question. An agent designs and tests a data model, "
-         "answers with charts, and shows every decision it made.")
+TITLE = "FactFlow: a saved run"
+PITCH = ("Give it a few related files and a business question. Four AI agents design and test a data model, "
+         "answer with charts, and show every decision they made.")
 GITHUB = "https://github.com/EngineSeer40/modellm/"
 BADGES = {"complete": ("green", " ✓"), "running": ("blue", ""), "pending": ("gray", ""), "failed": ("red", " ✗")}
 PREVIEW_ROWS = 20
@@ -143,7 +146,7 @@ def _chart_json(run_dir: Path, name) -> str | None:
         path = (run_dir / name).resolve()
         if not path.is_relative_to(run_dir.resolve()) or not path.is_file():
             return None
-        return format_chart(pio.read_json(path)).to_json()
+        return json.dumps(scrub(json.loads(format_chart(pio.read_json(path)).to_json())))
     except (OSError, ValueError, TypeError):
         return None
 
@@ -207,7 +210,8 @@ def build_context(state: dict) -> dict:
     return context
 
 
-def export(run: str | Path, output: str | Path) -> Path:
+def _export(run: str | Path, output: str | Path) -> tuple[Path, list[str], list[str]]:
+    """The page, plus the warnings and the source files whose rows the page shows."""
     state = load_saved_run(run)
     if state.get("status") != "complete":
         raise ValueError(f"Only a complete run can be exported as a demo; this run is {state.get('status')!r}")
@@ -217,6 +221,8 @@ def export(run: str | Path, output: str | Path) -> Path:
     html = env.get_template("index.html.j2").render(**context)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
+    for old in (*output.glob("chart-*.json"), *output.glob("diagram-*.html")):  # an earlier demo's files, nothing else
+        old.unlink()
     (output / "index.html").write_text(html, encoding="utf-8")
     (output / "plotly.min.js").write_text(get_plotlyjs(), encoding="utf-8")
     for name, data in context["chart_files"].items():
@@ -225,7 +231,17 @@ def export(run: str | Path, output: str | Path) -> Path:
         (output / f"diagram-{mode}.html").write_text(diagram, encoding="utf-8")
     for name in FILES:
         (output / name).write_text((ASSETS / name).read_text(encoding="utf-8"), encoding="utf-8")
-    return output / "index.html"
+    for name in BINARY_FILES:
+        shutil.copyfile(ASSETS / name, output / name)
+    summary = (state.get("plan") or {}).get("summary")
+    warnings = [] if isinstance(summary, dict) and summary else [
+        "This run has no cards of its own, so the page will show raw agent text. Use a run made with the current app."]
+    shown = [f["name"] for f in context["files"] if "rows" in f["preview"]]
+    return output / "index.html", warnings, shown
+
+
+def export(run: str | Path, output: str | Path) -> Path:
+    return _export(run, output)[0]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -234,10 +250,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("output", help="folder for the page and its files")
     args = parser.parse_args(argv)
     try:
-        print(export(args.run, args.output))
+        page, warnings, shown = _export(args.run, args.output)
     except (ValueError, OSError) as error:
         print(f"Cannot export: {error}", file=sys.stderr)
         return 1
+    for warning in warnings:
+        print(f"Warning: {warning}", file=sys.stderr)
+    print(page)
+    print("The page shows the first rows of these source files, so check that they may be public: "
+          + (", ".join(shown) or "none"))
     return 0
 
 

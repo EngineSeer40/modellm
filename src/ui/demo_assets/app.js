@@ -87,19 +87,17 @@
   const config = {responsive: true, displaylogo: false, displayModeBar: "hover"};
   let loading = false, ready = false;
   function colour(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
-  // Only what the theme and the page need: transparent background, the page's text and grid colours, the base map.
-  function themed(layout, data) {
+  // Only what the theme and the page need: transparent background, the page's text and grid colours.
+  function themed(layout) {
     const update = {"paper_bgcolor": "rgba(0,0,0,0)", "plot_bgcolor": "rgba(0,0,0,0)", "font.color": colour("--text")};
     Object.keys(layout).filter(function (key) { return /^[xy]axis\d*$/.test(key); }).forEach(function (key) {
       ["gridcolor", "zerolinecolor", "linecolor"].forEach(function (part) { update[key + "." + part] = colour("--border"); });
     });
-    if (data.some(function (trace) { return trace.type === "scattermap"; }))
-      update["map.style"] = dark.matches ? "carto-darkmatter" : "carto-positron";
     return update;
   }
   function restyle() {
     slots.forEach(function (slot) {
-      if (slot.data) Plotly.relayout(slot, themed(slot.layout, slot.data));
+      if (slot.data) Plotly.relayout(slot, themed(slot.layout));
     });
   }
   function draw(slot) {
@@ -111,7 +109,7 @@
       delete layout.width;  // the saved width is fixed; the page decides
       slot.textContent = "";
       return Plotly.newPlot(slot, figure.data, layout, config).then(function () {
-        return Plotly.relayout(slot, themed(slot.layout, slot.data));
+        return Plotly.relayout(slot, themed(slot.layout));
       });
     }).catch(function () { slot.textContent = "This chart is unavailable."; });
   }
