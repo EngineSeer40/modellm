@@ -108,3 +108,42 @@ def test_variant_expansion_is_checked_before_analysis_commit(tmp_path: Path):
                                "WHERE table_schema = 'analysis'").fetchall()
     spec.variant_field = 'specimen'
     assert len(accept_analyses(database, ['fact_observations'], plan, max_charts=2)) == 1
+
+
+def plan_summary() -> dict:
+    card = {'headline': 'Specimens are matched by two codes', 'detail': 'Field and lab notes use different codes.'}
+    return {'question': 'How are specimens observed?', 'observations': [card], 'assumptions': [card], 'open_questions': [],
+            'fact_notes': [{'fact': 'fact_observations', 'headline': 'One row per observation'}]}
+
+
+def test_plan_summary_is_optional_and_closed():
+    plan = source_plan()
+    legacy = plan.model_dump(exclude={'summary'})
+    assert ConceptualPlan.model_validate(legacy).summary is None
+    with_summary = ConceptualPlan.model_validate({**legacy, 'summary': plan_summary()})
+    assert with_summary.summary.fact_notes[0].fact == 'fact_observations'
+    bad = plan_summary()
+    bad['observations'][0]['extra'] = 'x'
+    with pytest.raises(Exception):
+        ConceptualPlan.model_validate({**legacy, 'summary': bad})
+
+
+def test_summary_is_excluded_from_dbt_and_analysis_payloads(tmp_path: Path, monkeypatch):
+    from src import agents
+    plain = source_plan()
+    summarised = ConceptualPlan.model_validate({**plain.model_dump(exclude={'summary'}), 'summary': plan_summary()})
+    database = tmp_path / 'modellm.duckdb'
+    duckdb.connect(str(database)).close()
+    prompts = []
+
+    def fake_invoke(prompt, schema, *args, **kwargs):
+        prompts.append(prompt)
+        raise RuntimeError('stop')
+    monkeypatch.setattr(agents, 'invoke', fake_invoke)
+    for plan in (plain, summarised):
+        with pytest.raises(RuntimeError):
+            agents.implement(plan, {}, [], lambda *a: None)
+        with pytest.raises(RuntimeError):
+            agents.analyse('request', plan, {}, {}, lambda *a: None, database)
+    assert all('summary' not in prompt for prompt in prompts)
+    assert prompts[0] == prompts[2] and prompts[1] == prompts[3]

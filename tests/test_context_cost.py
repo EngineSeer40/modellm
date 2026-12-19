@@ -151,7 +151,8 @@ def test_analysis_handoff_preserves_semantics_without_dbt_lineage(monkeypatch, t
     schemas = {"fact_observations": {"signed_mass": "DOUBLE"}}
     summaries = {"fact_observations": {"rows": 12, "preview": [{"signed_mass": -2}]}}
     agents.implement(plan, {}, [], lambda *a: None)
-    assert json.loads(captured[-1][0][0]["text"])["plan"] == original
+    # dbt receives the full plan except the display-only summary (contract 5).
+    assert json.loads(captured[-1][0][0]["text"])["plan"] == plan.model_dump(exclude={"summary"})
     agents.analyse("Compare mass", plan, schemas, summaries, lambda *a: None,
                    tmp_path / "models.duckdb")
     payload = json.loads(captured[-1][0][0]["text"])

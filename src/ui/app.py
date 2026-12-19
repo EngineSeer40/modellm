@@ -2,7 +2,6 @@
 
 import base64
 import json
-import os
 import secrets
 from pathlib import Path
 
@@ -18,17 +17,23 @@ from src.config import ReleaseSettings
 from src.execution import RunManager
 from src.run import RunState
 
-from .live import render_stage_progress, render_stream, render_timeline
+from .live import render_agent_strip
 from .saved_run import load_saved_run
+from .story import metrics, story_cards
 from .views import (
-    render_data_model,
+    render_analysis,
+    render_data,
+    render_model,
+    render_noticed,
     render_outcome,
-    render_results,
-    render_technical,
+    render_why,
+    render_inspect,
     render_usage,
 )
 
-SURFACES = ("Run", "Results", "Data Model", "Technical Details")
+DATA_TAB = "1 · Data"
+SURFACES = ("Run", DATA_TAB, "2 · What the agent noticed", "3 · The model",
+            "4 · Why it's built this way", "5 · Analysis", "Inspect")
 DEMO_DATASETS = {
     "survey": (SAMPLE_SURVEY_FILES, SAMPLE_SURVEY),
     "churn": (SAMPLE_CHURN_FILES, SAMPLE_CHURN),
@@ -60,7 +65,7 @@ def _collect_run():
         try:
             st.session_state["result"] = job["future"].result()
             if st.session_state["result"].get("status") == "complete":
-                st.session_state["_next_surface"] = "Results"
+                st.session_state["_next_surface"] = DATA_TAB
         except Exception as exc:
             st.session_state["ui_run_error"] = f"{type(exc).__name__}: {exc}"
         finally:
@@ -123,18 +128,32 @@ def _populate_demo_uploads(uploader_key):
     )
 
 
+def render_run_header():
+    """Question box, headline numbers (finished runs) and agent strip for the live job or the latest result."""
+    job = st.session_state.get("_run_job")
+    state = job["current"] if job else st.session_state.get("result")
+    if not state:
+        return
+    state = {"request": st.session_state.get("run_request") or "", **state}
+    if job and "release_settings" not in state:
+        # The live record gains its settings snapshot only at the end; the manager holds the same settings.
+        state["release_settings"] = run_manager().settings.snapshot()
+    with st.container(border=True):
+        st.markdown(f"#### {story_cards(state)['question'] or 'Your question'}")
+        with st.expander("Full request as written"):
+            st.text(state["request"])
+    if state.get("status") in {"complete", "failed"}:
+        for column, (label, value) in zip(st.columns(6), metrics(state).items()):
+            column.metric(label, value or "Unavailable")
+    render_agent_strip(state)
+
+
 def render_run(state: RunState | None, *, saved=False):
     if saved:
-        st.header("Business question")
-        st.write(state.get("request", ""))
         render_outcome(state)
-        focus_phase = render_stage_progress(state)
-        st.subheader("Workflow stages")
-        render_timeline(state, focus_phase=focus_phase)
-        with st.expander("Chronological stream"):
-            render_stream(state.get("events", []))
+        st.caption("This is a saved run. Model execution is disabled.")
         return
-    current = _collect_run()
+    _collect_run()
     busy = "_run_job" in st.session_state
     manager = run_manager()
     st.header("Add data and describe what you are looking for")
@@ -148,7 +167,7 @@ def render_run(state: RunState | None, *, saved=False):
         '2. OR load a <span style="color: #fb923c">demo data</span> set<br>'
         '3. Press <span style="color: #f87171">Start Modelling</span><br>'
         "4. When finished, you can view the transformed data and visualisation plots with the tabs above.<br><br>"
-        "Along the way, observe the decisions the LLM is making below.</div>",
+        "Along the way, follow the four agents above and open what each one did.</div>",
     )
     # Keep these widgets mounted in the Run tab on every app rerun. Drafts
     # commit when edited, rather than remaining unsubmitted form values.
@@ -208,23 +227,6 @@ def render_run(state: RunState | None, *, saved=False):
             placeholder="Describe the question, the comparisons you need and any business rules to apply.",
         )
         submitted = st.button("Start Modelling", type="primary", disabled=busy)
-    progress_state = current or {"events": [], "status": "running"}
-    focus_phase = render_stage_progress(progress_state)
-    show_stream = st.toggle(
-        "Show live chronological stream",
-        value=os.environ.get("MODELLM_SHOW_LIVE_STREAM", "1") != "0",
-        key="show_live_stream",
-    )
-    if show_stream:
-        st.subheader("Live chronological stream")
-        with st.container(height=294, border=True, autoscroll=True):
-            stream = st.empty()
-            with stream.container():
-                render_stream((current or {}).get("events", []))
-    st.subheader("Workflow stages")
-    timeline = st.empty()
-    with timeline.container():
-        render_timeline(progress_state, focus_phase=focus_phase)
     if submitted:
         if not request.strip():
             st.error("Describe the business question you want to answer.")
@@ -252,7 +254,7 @@ def render_run(state: RunState | None, *, saved=False):
         render_outcome(state)
         if state["status"] == "complete":
             if st.button("Open dashboard", type="primary"):
-                st.session_state["_next_surface"] = "Results"
+                st.session_state["_next_surface"] = DATA_TAB
                 st.rerun()
         if state["status"] == "failed":
             with st.expander("Reported model usage and cost"):
@@ -270,13 +272,12 @@ def render_app(*, saved_run=None):
                 st.error(f"Could not open saved run: {exc}")
                 return
             st.session_state["_saved_run_source"] = saved_run
-            st.session_state["_next_surface"] = "Results"
+            st.session_state["_next_surface"] = DATA_TAB
     st.html("""
         <style>
           /* Streamlit 1.65 widget styles set their own fonts; override the text elements. */
           /* App title (st.title). */
           [data-testid="stHeading"] h1 {
-            color: #ffffff !important;
             font-size: 3rem !important;
           }
           /* Section headings and the tagline (st.header), sized independently. */
@@ -286,7 +287,7 @@ def render_app(*, saved_run=None):
           [data-testid="stCaptionContainer"],
           [data-testid="stCaptionContainer"] p {
             font-size: 1rem !important;
-            color: #dedede !important;
+            color: light-dark(#4b5563, #dedede) !important;
           }
           [data-testid="stTextArea"] textarea {
             font-size: 1rem !important;
@@ -301,7 +302,7 @@ def render_app(*, saved_run=None):
           [data-testid="stFileUploader"] [data-testid="stWidgetLabel"] p,
           [data-testid="stTextArea"] [data-testid="stWidgetLabel"] p {
             font-size: 1rem !important; /* 18px */
-            color: #dedede !important;
+            color: light-dark(#4b5563, #dedede) !important;
           }
           /* Join the sample action to the native upload field as one control. */
           .st-key-dataset_picker .st-key-demo_picker {
@@ -382,7 +383,10 @@ def render_app(*, saved_run=None):
         </a>
     """)
     st.title("ModeL:primary[LM]")
-    st.header("Language driven data modelling & visualisation agent")
+    st.caption(
+        "Give it a few related files and a business question. An agent designs and tests a data model, "
+        "answers with charts, and shows every decision it made."
+    )
     if saved_run is not None:
         st.caption(
             f"Saved run: {st.session_state['result']['run_id']} · Model execution disabled"
@@ -392,6 +396,7 @@ def render_app(*, saved_run=None):
         st.session_state["ui_surface"] = pending
     if "ui_surface" not in st.session_state:
         st.session_state["ui_surface"] = "Run"
+    st.fragment(run_every=0.5 if "_run_job" in st.session_state else None)(render_run_header)()
     tabs = st.tabs(SURFACES, key="ui_surface", on_change="rerun")
     state = st.session_state.get("result")
     if "_run_job" in st.session_state:
@@ -404,9 +409,7 @@ def render_app(*, saved_run=None):
         st.fragment(run_every=0.5 if "_run_job" in st.session_state else None)(
             render_run
         )(state, saved=saved_run is not None)
-    with tabs[1]:
-        render_results(state)
-    with tabs[2]:
-        render_data_model(state)
-    with tabs[3]:
-        render_technical(state)
+    for tab, render in zip(tabs[1:], (render_data, render_noticed, render_model, render_why,
+                                      render_analysis, render_inspect)):
+        with tab:
+            render(state)

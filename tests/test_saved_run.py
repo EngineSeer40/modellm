@@ -43,14 +43,14 @@ def test_saved_run_uses_copied_artifacts_and_never_starts_execution(tmp_path, mo
     app = AppTest.from_file(root / "app.py").run(timeout=20)
     assert not app.exception
     assert not app.tabs[1].warning
-    assert app.session_state["ui_surface"] == "Results"
+    assert app.session_state["ui_surface"] == "1 · Data"
     assert len(app.get("plotly_chart")) == 1
     assert not app.get("file_uploader")
     assert not any(button.label == "Start Modelling" for button in app.button)
     assert not any("expired" in message.value for message in app.info)
-    assert [tab.label for tab in app.tabs] == ["Run", "Results", "Data Model", "Technical Details"]
-    links = [item.value for item in app.header if "Langfuse Full Trace" in item.value]
-    assert links == ([f"[Langfuse Full Trace]({trace_url})"] if trace_url else [])
+    assert [tab.label for tab in app.tabs] == ["Run", "1 · Data", "2 · What the agent noticed", "3 · The model", "4 · Why it's built this way", "5 · Analysis", "Inspect"]
+    links = [button.proto.url for button in app.get("link_button")]
+    assert links == ([trace_url] if trace_url else [])
     app.run(timeout=20)
     assert not app.exception and len(app.get("plotly_chart")) == 1
     # Relocating a run must not change its recorded original result on disk.

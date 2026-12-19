@@ -90,7 +90,7 @@ def implement(
 ) -> DimensionalPlan:
     prompt = split_stable_and_repair_context(
         {
-            "plan": plan.model_dump(),
+            "plan": plan.model_dump(exclude={"summary"}),
             "profiles": profiles,
             "relationships": relationships,
         },
@@ -131,6 +131,7 @@ def analyse(
     # Select existing fields; do not classify prose or reinterpret model meaning.
     # Built-model dependencies can explain a derived field even after dbt build.
     semantic_plan = plan.model_dump(exclude={
+        "summary": True,
         "dimensions": {"__all__": {"source_datasets"}},
         "facts": {"__all__": {
             "source_datasets": True,
