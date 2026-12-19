@@ -12,32 +12,16 @@ from src.data import preview
 from src.storage import DUCKDB_FILENAME
 from src.usage import summarize_usage
 
-from .progress import duration_label, failure_message, project_progress, repair_counts
+from .progress import duration_label, failure_message, repair_counts
 from .model_diagram import model_diagram
 from .live import _conceptual
-from .story import metrics, story_cards
+from .story import (analysis_sections, fact_notes, model_rows, source_files, story_cards, target_model,
+                    data_test_line)
 from .presentation import concise_numbers, display_table, finding_bullets, format_chart
 
 
 def usage_for(state: RunState):
     return state.get("usage") or summarize_usage(state.get("events", []))
-
-
-def render_progress(phases):
-    symbols = {"pending": "○", "running": "◉", "repairing": "↻", "checking": "◉",
-               "complete": "✓", "failed": "✕"}
-    for phase in phases:
-        status = phase["status"]
-        detail = "Correcting a validation issue automatically." if status == "repairing" else phase["detail"]
-        if status == "complete":
-            detail = "Completed"
-        elif status == "pending":
-            detail = "Waiting"
-        elif status == "failed":
-            detail = "Could not complete this stage"
-        repair_note = f" · {phase['repairs']} repair(s) attempted" if phase["repairs"] else ""
-        st.markdown(f"{symbols[status]} **{phase['label']}**")
-        st.caption(detail + repair_note)
 
 
 def render_outcome(state: RunState):
@@ -100,31 +84,21 @@ def _card(headline, detail=None, *, badge=None):
                 st.write(detail)
 
 
-def _target(state):
-    plan = state.get("plan", {})
-    return plan, plan.get("target_model", plan)
-
-
 def render_data(state: RunState | None):
     if not state:
         return _no_run("Run an analysis to inspect its source files.")
-    profiles = state.get("profiles", {})
-    raw_names = state.get("raw_names", [])
+    files = source_files(state)
     database = Path(state["run_dir"]) / DUCKDB_FILENAME
-    st.subheader(f"{len(raw_names)} related file{'s' if len(raw_names) != 1 else ''}, as uploaded")
-    for name in raw_names:
-        profile = profiles.get(name, {})
-        columns = profile.get("columns", [])
-        rows = profile.get("rows")
-        label = f"**{name}**" + (f" · {rows:,} rows · {len(columns)} columns" if rows is not None else "")
+    st.subheader(f"{len(files)} related file{'s' if len(files) != 1 else ''}, as uploaded")
+    for item in files:
+        rows = item["rows"]
+        label = f"**{item['name']}**" + (f" · {rows:,} rows · {item['column_count']} columns" if rows is not None else "")
         with st.expander(label):
-            _preview(database, "raw", name)
-            if columns:
+            _preview(database, "raw", item["name"])
+            if item["profile"]:
                 st.caption("Column profile")
-                st.dataframe([{"Column": c["name"], "Type": c["type"], "Nulls": c["nulls"],
-                               "Distinct values": c["distinct"], "Unique": c["unique"]}
-                              for c in columns], hide_index=True, width="stretch")
-    if not raw_names:
+                st.dataframe(item["profile"], hide_index=True, width="stretch")
+    if not files:
         st.info("No source files are recorded for this run.")
 
 
@@ -146,7 +120,7 @@ def render_model(state: RunState | None):
     if not state:
         return _no_run("Run an analysis to inspect its data model.")
     database = Path(state["run_dir"]) / DUCKDB_FILENAME
-    _, target = _target(state)
+    target = target_model(state)
     dimensions, facts = target.get("dimensions", []), target.get("facts", [])
     if dimensions or facts:
         st.subheader("The data model")
@@ -158,9 +132,7 @@ def render_model(state: RunState | None):
         st.iframe(model_diagram(target, state.get("model_schemas", {}),
                                 fact_name=None if scope == "All models" else scope,
                                 all_fields=all_fields, dark=st.context.theme.type == "dark"), height=490)
-        st.dataframe([{"Table": m["name"], "Role": role, "One row is": m["grain"].split(".")[0]}
-                      for role, models in (("Fact", facts), ("Dimension", dimensions)) for m in models],
-                     hide_index=True, width="stretch")
+        st.dataframe(model_rows(state), hide_index=True, width="stretch")
     else:
         st.info("No accepted model plan is available for this run.")
     names = state.get("model_names", [])
@@ -186,23 +158,17 @@ def render_model(state: RunState | None):
 def render_why(state: RunState | None):
     if not state:
         return _no_run("Run an analysis to see why its model is built this way.")
-    _, target = _target(state)
-    facts = target.get("facts", [])
-    notes = {n["fact"]: n for n in story_cards(state)["fact_notes"]}
+    facts = fact_notes(state)
     if not facts:
         st.info("No accepted model plan is available for this run.")
     for start in range(0, len(facts), 2):
         for column, fact in zip(st.columns(2), facts[start:start + 2]):
             with column:
-                note = notes.get(fact["name"], {})
-                _card(note.get("headline") or f"**{fact['name']}**", note.get("detail"))
-                st.dataframe([{"Joins to": link["dimension_model"],
-                               "On": ", ".join(pair["fact_field"] for pair in link["key_pairs"])}
-                              for link in fact.get("dimension_links", [])], hide_index=True, width="stretch")
-    passed, _, total = metrics(state)["Data tests"].partition(" / ")
-    if state.get("dbt_results"):
-        first_try = not state.get("repair_attempts") and len(state.get("dbt_attempts", [])) <= 1
-        st.success(f"Built with dbt: **{passed} of {total} data tests passed**" + (" on the first attempt." if first_try else "."))
+                _card(f"**{fact['fact']}**" if fact["fallback"] else fact["headline"], fact["detail"])
+                st.dataframe(fact["joins"], hide_index=True, width="stretch")
+    if line := data_test_line(state):
+        st.success(f"Built with dbt: **{line['passed']} of {line['total']} data tests passed**"
+                   + (" on the first attempt." if line["first_attempt"] else "."))
     if state.get("dbt_explanation"):
         with st.expander("How it was built"):
             st.markdown(state["dbt_explanation"])
@@ -216,28 +182,15 @@ def render_analysis(state: RunState | None):
         st.info("A completed run is required to display the dashboard. The other tabs show whatever was built so far.")
         return
     run_dir = Path(state["run_dir"])
-    analyses = state.get("analysis", {}).get("analyses", [])
-    concepts = list(dict.fromkeys(item.get("concept_id", item["title"]) for item in analyses))
-    for concept in concepts:
-        related = [(index, item) for index, item in enumerate(analyses)
-                   if item.get("concept_id", item["title"]) == concept]
-        related = [(index, item) for index, item in related
-                   if any(chart["result_index"] == index for chart in state.get("charts", []))
-                   or "plot_attempts" not in state]
-        if not related:
-            continue
+    for section in analysis_sections(state):
         st.divider()
-        st.subheader(related[0][1]["title"])
-        if related[0][1].get("question"):
-            st.caption(related[0][1]["question"])
-        for index, analysis in related:
-            charts = [chart for chart in state.get("charts", []) if chart["result_index"] == index]
-            skipped = [attempt for attempt in state.get("plot_attempts", [])
-                       if attempt.get("result_index") == index and attempt.get("status") == "skipped"]
-            if not charts and not skipped:
-                charts = [{"title": analysis["title"], "file": f"chart_{index}.json"}]
-            for chart in charts:
-                if len(charts) > 1 and chart["title"] != related[0][1]["title"]:
+        st.subheader(section["title"])
+        if section["question"]:
+            st.caption(section["question"])
+        for result in section["results"]:
+            index = result["index"]
+            for chart in result["charts"]:
+                if chart["show_title"]:
                     st.caption(chart["title"])
                 path = run_dir / chart["file"]
                 if path.exists():
@@ -258,15 +211,9 @@ def render_analysis(state: RunState | None):
                         if evidence.get("truncated"):
                             st.caption("This evidence preview is truncated; its selection is recorded in Inspect.")
             with st.expander("How this was calculated"):
-                methodology = finding.get("methodology") or {
-                    "question": analysis.get("question"), "population": analysis.get("population_definition"),
-                    "observation rule": analysis.get("observation_rule"), "grain": analysis.get("grain"),
-                    "rationale": analysis.get("rationale"),
-                }
-                for label, value in methodology.items():
-                    if value:
-                        st.markdown(f"**{label.replace('_', ' ').capitalize()}**")
-                        st.write(concise_numbers(value))
+                for label, value in result["calculation"].items():
+                    st.markdown(f"**{label.replace('_', ' ').capitalize()}**")
+                    st.write(concise_numbers(value))
 
 
 def _unresolved_issues(issues, *, key):

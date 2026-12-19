@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{%- set description = "A saved run of ModeLLM: an agent designs and tests a data model from related files and a business question, answers with charts, and shows every decision it made." %}
+<title>{{ title }}</title>
+<meta name="description" content="{{ description }}">
+<meta property="og:type" content="website">
+<meta property="og:title" content="{{ title }}">
+<meta property="og:description" content="{{ description }}">
+<meta name="color-scheme" content="dark light">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<main>
+<header class="top">
+  <div class="head-row">
+    <h1>ModeL<span class="accent">LM</span></h1>
+    <a class="github" href="{{ github }}" target="_blank" rel="noopener noreferrer" aria-label="ModeLLM on GitHub" title="ModeLLM on GitHub">
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="currentColor"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>
+    </a>
+  </div>
+  <p class="pitch">{{ pitch }}</p>
+  {% if date %}<div class="run-line"><p class="muted">A saved run from {{ date }}.</p></div>{% endif %}
+</header>
+
+<section class="box question" aria-label="The question">
+  <h2>{{ question }}</h2>
+  <details>
+    <summary>Full request as written</summary>
+    <pre class="plain">{{ request }}</pre>
+  </details>
+</section>
+
+<section class="metrics" aria-label="Run summary">
+  {% for label, value in metrics %}
+  <div class="metric"><div class="metric-label">{{ label }}</div><div class="metric-value">{{ value }}</div></div>
+  {% endfor %}
+</section>
+
+<section class="strip" aria-labelledby="strip-heading">
+  <h3 id="strip-heading">A multi-agent pipeline: four specialised AI agents</h3>
+  <p class="muted">Each agent's output is checked against a contract before the next agent starts.</p>
+  <div class="agents">
+    {% for agent in agents %}
+    {% if not loop.first %}<div class="arrow" aria-hidden="true">→</div>{% endif %}
+    <article class="box agent">
+      <div class="agent-head"><span class="badge {{ agent.colour }}">Agent {{ agent.number }}{{ agent.mark }}</span> <strong>{{ agent.name }}</strong></div>
+      <p class="muted small">{{ agent.detail }}</p>
+      <p class="desc">{{ agent.description }}</p>
+      <button type="button" class="log-toggle" data-agent="{{ loop.index0 }}" aria-expanded="false" aria-controls="agent-log">What it did ▾</button>
+    </article>
+    {% endfor %}
+  </div>
+  <div class="box log-panel" id="agent-log" role="region" aria-label="Agent log">
+    {% for agent in agents %}
+    <div class="log" data-agent="{{ loop.index0 }}">
+      <p><strong>What the {{ agent.name }} did</strong></p>
+      <pre class="code" tabindex="0">{{ agent.log }}</pre>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+
+<div class="tabs" role="tablist" aria-label="Run details">
+  {% for tab in tabs %}
+  <button type="button" role="tab" id="tab-{{ loop.index0 }}" aria-controls="panel-{{ loop.index0 }}" aria-selected="{{ 'true' if loop.first else 'false' }}" tabindex="{{ 0 if loop.first else -1 }}">{{ tab }}</button>
+  {% endfor %}
+</div>
+
+<section role="tabpanel" id="panel-0" aria-labelledby="tab-0" class="panel">
+  <h2>{{ files|length }} related file{{ '' if files|length == 1 else 's' }}, as uploaded</h2>
+  {% for f in files %}
+  <details class="box file">
+    <summary><strong>{{ f.name }}</strong>{% if f.rows %} <span class="muted">· {{ f.rows }} rows · {{ f.columns }} columns</span>{% endif %}</summary>
+    {% if f.preview.rows is defined %}
+    <div class="table-wrap"><table>
+      <thead><tr>{% for c in f.preview.columns %}<th>{{ c }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for row in f.preview.rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    </table></div>
+    <p class="muted small">{{ f.preview.caption }}</p>
+    {% else %}
+    <p class="notice">{{ f.preview.message }}</p>
+    {% endif %}
+    {% if f.profile %}
+    <p class="muted small">Column profile</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Column</th><th>Type</th><th>Nulls</th><th>Distinct values</th><th>Unique</th></tr></thead>
+      <tbody>{% for row in f.profile %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    </table></div>
+    {% endif %}
+  </details>
+  {% else %}
+  <p class="notice">No source files are recorded for this run.</p>
+  {% endfor %}
+</section>
+
+<section role="tabpanel" id="panel-1" aria-labelledby="tab-1" class="panel" hidden>
+  <div class="cols3">
+    {% for heading, cards, badge in noticed %}
+    <div>
+      <h2>{{ heading }}</h2>
+      {% for c in cards %}
+      <div class="box card">
+        <div class="card-head">{% if badge %}<span class="badge gray">{{ badge }}</span>{% endif %}<div class="md">{{ c.headline|md }}</div></div>
+        {% if c.detail and c.detail.split()|join(' ') != c.headline.split()|join(' ') %}
+        <details><summary>In the agent's words</summary><div class="prose">{{ c.detail|md }}</div></details>
+        {% endif %}
+      </div>
+      {% else %}
+      <p class="muted">None recorded</p>
+      {% endfor %}
+    </div>
+    {% endfor %}
+  </div>
+</section>
+
+<section role="tabpanel" id="panel-2" aria-labelledby="tab-2" class="panel" hidden>
+  {% if has_model %}
+  <h2>The data model</h2>
+  <p class="muted">Facts in teal · Dimensions in blue · Connections use declared field pairs, not inferred foreign keys.</p>
+  {% if diagrams %}
+  <iframe class="diagram" title="Data model diagram: facts, dimensions and their connections" height="490"
+          data-dark="diagram-dark.html" data-light="diagram-light.html" loading="lazy"></iframe>
+  {% endif %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Table</th><th>Role</th><th>One row is</th></tr></thead>
+    <tbody>{% for r in model_rows %}<tr><td>{{ r["Table"] }}</td><td>{{ r["Role"] }}</td><td>{{ r["One row is"] }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}
+  <p class="notice">No accepted model plan is available for this run.</p>
+  {% endif %}
+</section>
+
+<section role="tabpanel" id="panel-3" aria-labelledby="tab-3" class="panel" hidden>
+  {% if not facts %}<p class="notice">No accepted model plan is available for this run.</p>{% endif %}
+  <div class="cols2">
+    {% for fact in facts %}
+    <div>
+      <div class="box card">
+        <div>{% if fact.fallback %}<strong>{{ fact.fact }}</strong>{% else %}{{ fact.headline|md }}{% endif %}</div>
+        {% if fact.detail and fact.detail.split()|join(' ') != fact.headline.split()|join(' ') %}
+        <details><summary>In the agent's words</summary><div class="prose">{{ fact.detail|md }}</div></details>
+        {% endif %}
+      </div>
+      {% if fact.joins %}
+      <div class="table-wrap"><table>
+        <thead><tr><th>Joins to</th><th>On</th></tr></thead>
+        <tbody>{% for j in fact.joins %}<tr><td>{{ j["Joins to"] }}</td><td>{{ j["On"] }}</td></tr>{% endfor %}</tbody>
+      </table></div>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% if test_line %}
+  <p class="notice good">Built with dbt: <strong>{{ test_line.passed }} of {{ test_line.total }} data tests passed</strong>{{ " on the first attempt." if test_line.first_attempt else "." }}</p>
+  {% endif %}
+  {% if dbt_explanation %}
+  <details class="box"><summary>How it was built</summary><div class="prose">{{ dbt_explanation|md }}</div></details>
+  {% endif %}
+</section>
+
+<section role="tabpanel" id="panel-4" aria-labelledby="tab-4" class="panel" hidden>
+  <p class="notice" id="charts-error" role="alert" hidden>The charts could not be loaded. Reload the page to try again.</p>
+  {% for s in sections %}
+  <div class="section">
+    <h2>{{ s.title }}</h2>
+    {% if s.question %}<p class="muted">{{ s.question }}</p>{% endif %}
+    {% for r in s.results %}
+    {% for chart in r.charts %}
+    {% if chart.show_title %}<p class="muted small chart-caption">{{ chart.title }}</p>{% endif %}
+    {% if chart.src %}
+    <div class="chart" role="group" aria-label="Chart: {{ chart.title }}" data-src="{{ chart.src }}">Loading chart…</div>
+    {% else %}
+    <p class="notice">This chart is unavailable.</p>
+    {% endif %}
+    {% endfor %}
+    {% for t in r.skipped %}<p class="muted small">Chart skipped: {{ t }}.</p>{% endfor %}
+    <details class="box"><summary>How this was calculated</summary>
+      <div class="prose">{% for label, value in r.calculation %}<p><strong>{{ label }}</strong><br>{{ value }}</p>{% endfor %}</div>
+    </details>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="notice">No analysis sections are recorded for this run.</p>
+  {% endfor %}
+</section>
+
+<section role="tabpanel" id="panel-5" aria-labelledby="tab-5" class="panel" hidden>
+  <h2>Inspect</h2>
+  {% if trace_url %}
+  <div class="box trace">
+    <h3>🪢 The full agent trace, in Langfuse</h3>
+    <p>Every prompt, model reply, tool call and SQL query from all four agents, in order, with timings, tokens and cost. <a href="https://langfuse.com" target="_blank" rel="noopener noreferrer">Langfuse</a> is an open-source observability tool for LLM applications.</p>
+    <a class="button primary" href="{{ trace_url }}" target="_blank" rel="noopener noreferrer">Open this run's trace</a>
+  </div>
+  {% endif %}
+  <h3>Model usage and cost</h3>
+  <div class="metrics">
+    {% for label, value in usage.numbers %}
+    <div class="metric"><div class="metric-label">{{ label }}</div><div class="metric-value">{{ value }}</div></div>
+    {% endfor %}
+  </div>
+  {% if usage.cache %}<p class="muted small">{{ usage.cache }}</p>{% endif %}
+  {% if usage.rows %}
+  <div class="table-wrap"><table>
+    <thead><tr>{% for c in usage.columns %}<th>{{ c }}</th>{% endfor %}</tr></thead>
+    <tbody>{% for row in usage.rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+  </table></div>
+  {% endif %}
+  <p class="muted small">{{ usage.note }}</p>
+</section>
+</main>
+</body>
+</html>

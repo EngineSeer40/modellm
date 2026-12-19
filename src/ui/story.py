@@ -182,9 +182,9 @@ def story_cards(state: dict) -> dict[str, Any]:
         rationale = {f.get("name"): f.get("modelling_rationale", "") for f in plan.get("facts", [])}
         return {
             "question": str(summary.get("question", "")),
-            "noticed": _summary_cards(summary.get("observations")),
-            "assumed": _summary_cards(summary.get("assumptions")),
-            "unsettled": _summary_cards(summary.get("open_questions")),
+            "noticed": _summary_cards(summary.get("observations"))[:5],
+            "assumed": _summary_cards(summary.get("assumptions"))[:5],
+            "unsettled": _summary_cards(summary.get("open_questions"))[:5],
             "fact_notes": [{"fact": str(n.get("fact", "")), "headline": str(n.get("headline", "")),
                             "detail": rationale.get(n.get("fact"), "")}
                            for n in summary.get("fact_notes") or [] if isinstance(n, dict)],
@@ -194,8 +194,95 @@ def story_cards(state: dict) -> dict[str, Any]:
     return {
         "question": request_line,
         "noticed": [_card(narration)] if narration else [],
-        "assumed": [_card(t) for t in plan.get("assumptions", [])],
-        "unsettled": [_card(t) for t in plan.get("unresolved_questions", [])],
+        "assumed": [_card(t) for t in plan.get("assumptions", [])][:5],
+        "unsettled": [_card(t) for t in plan.get("unresolved_questions", [])][:5],
         "fact_notes": [{"fact": f.get("name", ""), **_card(f.get("modelling_rationale", ""))}
                        for f in plan.get("facts", [])],
     }
+
+
+def target_model(state: dict) -> dict:
+    plan = state.get("plan", {})
+    return plan.get("target_model", plan)
+
+
+def source_files(state: dict) -> list[dict]:
+    """Per source file: name, rows (None if unknown), column count and column profile rows."""
+    profiles = state.get("profiles", {})
+    files = []
+    for name in state.get("raw_names", []):
+        profile = profiles.get(name, {})
+        columns = profile.get("columns", [])
+        files.append({"name": name, "rows": profile.get("rows"), "column_count": len(columns),
+                      "profile": [{"Column": c["name"], "Type": c["type"], "Nulls": c["nulls"],
+                                   "Distinct values": c["distinct"], "Unique": c["unique"]} for c in columns]})
+    return files
+
+
+def model_rows(state: dict) -> list[dict]:
+    """Facts then dimensions: table, role, and what one row is."""
+    target = target_model(state)
+    return [{"Table": m["name"], "Role": role, "One row is": m["grain"].split(".")[0]}
+            for role, models in (("Fact", target.get("facts", [])), ("Dimension", target.get("dimensions", [])))
+            for m in models]
+
+
+def fact_notes(state: dict) -> list[dict]:
+    """Per fact: headline, detail, fallback (True when the headline is the bare fact name) and join rows."""
+    notes = {n["fact"]: n for n in story_cards(state)["fact_notes"]}
+    result = []
+    for fact in target_model(state).get("facts", []):
+        note = notes.get(fact["name"], {})
+        result.append({
+            "fact": fact["name"], "headline": note.get("headline") or fact["name"],
+            "fallback": not note.get("headline"), "detail": note.get("detail"),
+            "joins": [{"Joins to": link["dimension_model"],
+                       "On": ", ".join(pair["fact_field"] for pair in link["key_pairs"])}
+                      for link in fact.get("dimension_links", [])],
+        })
+    return result
+
+
+def data_test_line(state: dict) -> dict | None:
+    """Data tests passed and total (as shown in the header), and whether it passed first time; None without dbt results."""
+    if not state.get("dbt_results"):
+        return None
+    passed, _, total = metrics(state)["Data tests"].partition(" / ")
+    first_try = not state.get("repair_attempts") and len(state.get("dbt_attempts", [])) <= 1
+    return {"passed": passed, "total": total, "first_attempt": first_try}
+
+
+def analysis_sections(state: dict) -> list[dict]:
+    """Analysis sections by concept, in order. Results with no charts are left out (unless the record predates
+    plot_attempts); a result with neither charts nor skips gets one entry for its default chart file."""
+    analyses = state.get("analysis", {}).get("analyses", [])
+    charts_all = state.get("charts", [])
+    findings = state.get("findings", [])
+    sections = []
+    for concept in dict.fromkeys(item.get("concept_id", item["title"]) for item in analyses):
+        related = [(i, a) for i, a in enumerate(analyses) if a.get("concept_id", a["title"]) == concept]
+        related = [(i, a) for i, a in related
+                   if any(c["result_index"] == i for c in charts_all) or "plot_attempts" not in state]
+        if not related:
+            continue
+        title = related[0][1]["title"]
+        results = []
+        for index, analysis in related:
+            charts = [c for c in charts_all if c["result_index"] == index]
+            skipped = [a for a in state.get("plot_attempts", [])
+                       if a.get("result_index") == index and a.get("status") == "skipped"]
+            if not charts and not skipped:
+                charts = [{"title": analysis["title"], "file": f"chart_{index}.json"}]
+            finding = findings[index] if index < len(findings) else {}
+            methodology = finding.get("methodology") or {
+                "question": analysis.get("question"), "population": analysis.get("population_definition"),
+                "observation rule": analysis.get("observation_rule"), "grain": analysis.get("grain"),
+                "rationale": analysis.get("rationale"),
+            }
+            results.append({
+                "index": index, "analysis": analysis, "skipped": skipped,
+                "charts": [{**c, "show_title": len(charts) > 1 and c["title"] != title} for c in charts],
+                "calculation": {k: v for k, v in methodology.items() if v},
+            })
+        sections.append({"title": title, "question": related[0][1].get("question"), "results": results})
+    return sections

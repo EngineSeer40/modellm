@@ -10,3 +10,4 @@ saved_runs/
 .env
 checkpoints/
 checkpoint/
+dist/

@@ -191,21 +191,21 @@ class FactPlan(Contract):
 
 class SummaryCard(Contract):
     headline: str = Field(
-        description="Plain English, 15 words or fewer, readable by a non-specialist"
+        description="One short point in plain English, 10 words at most, with no jargon or column names. Use the real figure where it helps. Leave the reason to the detail. For example, for a library: 310 of 4,000 loans have no member recorded"
     )
-    detail: str = Field(description="The plain explanation behind the headline")
+    detail: str = Field(description="The plain explanation behind the headline, in one or two short sentences. Say only what the data shows. When a value is missing, say that it is missing and what that limits, never why it is missing or what kind of customer or sale it might be")
 
 
 class FactNote(Contract):
     fact: str = Field(description="The fact model name")
     headline: str = Field(
-        description="Plain English, 15 words or fewer, saying what this fact records"
+        description="One short plain-English sentence, 18 words at most, as you would say it to the person who asked, on why you built it this way for their question. Give the main reason, not every use. For example, for a library: We kept every loan separate, so late returns can be counted for each book and each member"
     )
 
 
 class PlanSummary(Contract):
     question: str = Field(
-        description="One-line plain-English summary of the business question"
+        description="What the person wants to know, as one plain-English question of 15 words at most that covers every topic in the request and names no charts. For example, for a library: Which branches are busiest, which members stop borrowing, and do reminders help?"
     )
     observations: list[SummaryCard] = Field(
         description="What you noticed in the source data that shaped the model"
@@ -214,7 +214,7 @@ class PlanSummary(Contract):
         description="The plan's assumptions restated as headlines: same items, same order, detail is the plain explanation. Adds no new caveats."
     )
     open_questions: list[SummaryCard] = Field(
-        description="The plan's unresolved_questions restated as headlines: same items, same order, detail is the plain explanation. Adds no new caveats."
+        description="The plan's unresolved_questions restated as headlines, each asked as a question: same items, same order, detail is the plain explanation. Adds no new caveats."
     )
     fact_notes: list[FactNote] = Field(description="One entry per fact")
 

@@ -66,7 +66,7 @@ Use exact names from this run; descriptions are not references.
 
 ## Plain-English summary
 
-Also fill `summary` for a non-specialist reader. Headlines are short plain phrases without table or column identifiers where a plain phrase will do, each backed by a detail. `observations` are what you noticed in the source data that shaped the model. `assumptions` and `open_questions` restate the plan's `assumptions` and `unresolved_questions` one for one, in the same order. Add one `fact_notes` entry per fact. The summary restates the plan; it does not add or change modelling decisions.
+Also fill `summary` for a non-specialist reader. Card headlines are short plain phrases without table or column identifiers where a plain phrase will do, each backed by a detail. `observations` are what you noticed in the source data that shaped the model. `assumptions` and `open_questions` restate the plan's `assumptions` and `unresolved_questions` one for one, in the same order. Add one `fact_notes` entry per fact: one sentence, as you would say it to the person who asked, on why you built it this way for their question. Do not describe its rows. The summary restates the plan; it does not add or change modelling decisions.
 
 ## Revision behaviour
 
