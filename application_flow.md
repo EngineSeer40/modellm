@@ -2,7 +2,7 @@
 
 **This is the authoritative living map of the implemented application. Read it in full before any work that plans or changes code, contracts, prompts or infrastructure (`AGENTS.md`, startup step 6).** Maintain it in the same change whenever substantial changes affect contracts, prompts, signatures, dependencies, data flow, validation, or persistence.
 
-Reviewed: 2026-11-01. Contract version: `4`. This reference describes the current working tree, including existing uncommitted application changes. Verify relevant source when applying the map; explicitly identify and reconcile any discrepancy so this authoritative reference stays accurate.
+Reviewed: 2026-11-01. Contract version: `5`. This reference describes the current working tree, including existing uncommitted application changes. Verify relevant source when applying the map; explicitly identify and reconcile any discrepancy so this authoritative reference stays accurate.
 
 ## Purpose and navigation
 
@@ -45,7 +45,7 @@ Signature notation preserves source annotations and defaults. A function without
 | [src/tools/result_tools.py](src/tools/result_tools.py) | Accepted-result category inspection; dormant finding evidence | One accepted relation and its fields; optional spec and registry | Category counts; stored evidence and bound finding text |
 | [src/run.py](src/run.py), [src/workspace.py](src/workspace.py), [src/storage.py](src/storage.py) | Run types, atomic records, workspace paths, input cleanup and retention | Filesystem, settings | `result.json`, ownership/request manifests and run directories |
 | [src/ui/views.py](src/ui/views.py), [src/ui/saved_run.py](src/ui/saved_run.py) | Dashboard, model previews, diagnostics and saved-run loading | Run dictionaries, chart JSON, database, plan/schema metadata | Streamlit views |
-| [src/ui/live.py](src/ui/live.py), [src/ui/progress.py](src/ui/progress.py) | Event-to-progress and chronological-stream projections | Stage/kind strings and recorded structured tool messages | Timeline and phase summaries |
+| [src/ui/live.py](src/ui/live.py), [src/ui/progress.py](src/ui/progress.py) | Event-to-progress projections and the agent strip | Stage/kind strings and agent events | Phase summaries and the four-agent strip |
 | [src/ui/model_diagram.py](src/ui/model_diagram.py), [src/ui/presentation.py](src/ui/presentation.py) | Declared relationship diagram and display formatting | Saved plan, built schemas, figure/table/text values | HTML/SVG diagram and display-only formatting |
 | [src/usage.py](src/usage.py), [src/experiments.py](src/experiments.py), [src/telemetry.py](src/telemetry.py) | Reported usage/cost, local experiment ledger, optional trace export | Provider response events, run state, source/code provenance | Usage summaries, CSV ledger, OpenTelemetry spans and optional Langfuse link |
 | [Dockerfile](Dockerfile), [infra/](infra/), [.github/workflows/](.github/workflows/) | Packaging, CI, smoke checks and deployment | Locked Python environment, CloudFormation, ECR, ECS, Secrets Manager | One Streamlit service with supervised run workers |
@@ -67,7 +67,7 @@ flowchart TD
     AC --> PL[Plotting agent: scoped PlottingPlan]
     PL --> R[Validate and render Plotly]
     R --> ART[Chart JSON and result.json]
-    ART --> V[Results, Data Model and Technical Details]
+    ART --> V[Content tabs 1-5 and Inspect]
     SAVED[Saved result.json and artifacts] --> V
 ```
 
@@ -134,7 +134,7 @@ workflow.run(paths: list[Path], request: str, root: Path, *,
 5. `worker.main()` opens the owned workspace, checks input paths, reconstructs `ReleaseSettings`, configures optional telemetry, and calls `workflow.run`.
 6. `workflow.run` validates the submission, snapshots the effective runs root, persists externally supplied paths when needed, enters settings/budget/trace contexts and calls `_run`. Its `finally` removes copied inputs.
 7. The parent watches shutdown, deadline, worker exit and workspace size. It terminates the worker process group, removes inputs, and creates a failed terminal record when the worker failed or supplied no terminal result. Admission is released in `_supervise`'s `finally`.
-8. `_collect_run` polls only this session's workspace record. When the future finishes it stores the final result, clears the job and selects Results after success.
+8. `_collect_run` polls only this session's workspace record. When the future finishes it stores the final result, clears the job and selects the 1 · Data tab after success.
 
 The worker protocol is application-owned JSON, not a Pydantic model. `RunJob`, `RunState`, and `RunProgress` are typing declarations; reading JSON does not instantiate or validate them.
 
@@ -181,19 +181,20 @@ plan_issues(plan: ConceptualPlan, profiles: dict,
 
 | Contract / fields | Prompt expectation | Python interpretation and consumer |
 | --- | --- | --- |
-| `ConceptualPlan.business_processes`, `.facts`, `.dimensions` | Source-supported processes, atomic facts, connected dimensions and useful reusable structure | `plan_issues` checks distinct names, at least one fact and implemented process references; dbt receives the full accepted plan. It does not prove that the proposed business structure is appropriate. |
+| `ConceptualPlan.business_processes`, `.facts`, `.dimensions` | Source-supported processes, atomic facts, connected dimensions and useful reusable structure | `plan_issues` checks distinct names, at least one fact and implemented process references; dbt receives the accepted plan without `summary`. It does not prove that the proposed business structure is appropriate. |
 | `DimensionPlan` identity and `grain_key_fields`; `FactPlan.fact_type`, `.grain`, `.modelling_rationale` | Declare supported identity and grain; request-specific reporting rules belong to Analysis | Reference checks resolve declared keys; built validation checks duplicates for declared grain keys. Grain/rationale prose and fact-type appropriateness are not interpreted by code. |
 | `ModelOutput.name`, `.description`, `.definition`, `.additivity` | Declare every output once with exact inputs, canonical meaning and measure metadata | Duplicate names and missing references are rejected. dbt must emit required names; meaning and additivity remain agent declarations. |
 | `FieldDefinition.kind`, `.inputs`, `.explanation`, `.value` | `copy`: one reference; `derive`: real inputs; `constant`: explicit scalar value; `generate`: independent generation | Pydantic checks these shapes, explicit constant presence and required explanations. `plan_issues` resolves references and checks field/model dependency cycles. dbt turns intent into SQL; Python does not compile definitions into SQL. |
 | `FieldRef.kind`, `.dataset`, `.model`, `.column` | Exact run-local source or planned-model field; names can contain punctuation | Pydantic enforces mutually exclusive reference targets. `plan_issues` resolves containers, columns and declared source scope. |
 | `FactDimensionLink`, `SourceMatchPath`, `MatchStep`, `MatchPair`, `OutputKeyPair` | Explicit equality paths and canonical output key pairs, including contributing sources and unmatched policy | Plan validation checks references, source reachability, one destination per step, final dimension endpoint, key pairs and dependency cycles. It does not prove match uniqueness or that generated joins implement the declared policy. |
 | `ConceptualPlan.assumptions`, `.unresolved_questions`; `FactDimensionLink.unmatched_explanation` | Limit plan-level caveats to material model/safe-use uncertainty, identify affected fields and consequences, and avoid repeating field/link semantics. Request-only analytical choices stay with Analysis; known coverage consequences do not require speculation about their cause. | Retained in dbt and Analysis context and presented to users; prose does not override structured references or validate an interpretation. |
+| `ConceptualPlan.summary` (`PlanSummary`: `question`, `observations`, `assumptions`, `open_questions`, `fact_notes`) | Optional plain-English restatement for a non-specialist: short headlines (15 words or fewer) each backed by detail; `assumptions` and `open_questions` restate the plan's lists one for one; one note per fact; adds or changes no modelling decision | Not validated beyond Pydantic (optional, extra keys rejected). Excluded from the dbt and Analysis payloads in `agents.implement` and `agents.analyse`; persisted in `plan`; read by `src/ui/story.py`. Revision may carry it in `previous_plan`. |
 
 `relationships` is accepted by `plan_issues` but is not used by its current body. It remains agent context; Python reference acceptance does not independently verify the candidate cardinality.
 
 **Acceptance and revision:** `_build_conceptual_model` records every proposal in `conceptual_attempts`, saves it, then applies `plan_issues`. It permits one revision (`MAX_CONCEPTUAL_REVISIONS = 1`) with the rejected plan and structured issues. Remaining issues fail the run; success writes `state.plan`.
 
-**Consumers:** `_build_models` uses the full accepted plan, expected model names and definitions; Analysis receives a selected semantic subset after model validation (detailed below); the UI uses the full persisted plan's facts/dimensions, grains and explicit key pairs for model views. The Conceptual prompt places safe-use semantics in output descriptions, grain and unmatched explanations, construction instructions in definitions, and brief process/grain justification in modelling rationale; limitations should have one specific home. `CONCEPTUAL_MODEL_EDIT` is an unused alternate prompt constant; it is not selected in `agents.py`.
+**Consumers:** `_build_models` uses the accepted plan (dbt payload without `summary`), expected model names and definitions; Analysis receives a selected semantic subset after model validation (detailed below); the UI uses the full persisted plan's facts/dimensions, grains and explicit key pairs for model views. The Conceptual prompt places safe-use semantics in output descriptions, grain and unmatched explanations, construction instructions in definitions, and brief process/grain justification in modelling rationale; limitations should have one specific home. `CONCEPTUAL_MODEL_EDIT` is an unused alternate prompt constant; it is not selected in `agents.py`.
 
 ## dbt implementation and validation
 
@@ -211,7 +212,7 @@ validate_built_models(database: Path, plan: ConceptualPlan,
                       built_schemas: dict[str, dict[str, str]]) -> list[str]
 ```
 
-**Prompt assembly:** system instructions are `DIMENSIONAL_MODEL`. Stable keys: `plan`, `profiles`, `relationships`; repair keys: `previous_failure`, `previous_implementation`. No domain tools are attached. `DIMENSIONAL_MODEL_2` is an unused alternate constant.
+**Prompt assembly:** system instructions are `DIMENSIONAL_MODEL`. Stable keys: `plan` (the accepted plan without `summary`), `profiles`, `relationships`; repair keys: `previous_failure`, `previous_implementation`. No domain tools are attached. `DIMENSIONAL_MODEL_2` is an unused alternate constant.
 
 | Contract / expectation | Enforced by | Result / downstream effect |
 | --- | --- | --- |
@@ -248,7 +249,7 @@ validate_result_semantics(spec: AnalysisSpec, result: AcceptedAnalysisResult) ->
 
 **Prompt assembly:** `ANALYSIS`, optionally followed by `ANALYSIS_PREVIEW_GUIDANCE`. Stable keys: `request`, `conceptual_plan`, `validated_schemas`, `model_summaries`, `available_plots`, `limits` (`max_analyses`, `max_charts`). Repair keys: `previous_analysis`, `previous_acceptance_error`.
 
-`conceptual_plan` is a nested `model_dump(exclude=...)` selection in `agents.analyse`, not another contract or semantic translation. It omits model `source_datasets`, link `source_paths` and raw-source entries in field-definition `inputs`; built-model input references remain. It retains business processes, fact types and modelling rationale, entity identities, grains, natural/surrogate/grain keys, canonical output names/descriptions/additivity, definition kind/explanation/literal value and built-model dependencies, output relationship key pairs and unmatched policy/consequences, plus all assumptions and unresolved questions. Rationale, explanations and plan-level caveats remain intact for saved/harness plans that carry essential semantics there; no Python classifier filters prose. Definitions retain transformation effects, constants and generation meaning without their raw construction references. dbt, validation and persistence still receive the full `ConceptualPlan`; the selected dictionary is not a reparsable full plan.
+`conceptual_plan` is a nested `model_dump(exclude=...)` selection in `agents.analyse`, not another contract or semantic translation. It omits model `source_datasets`, link `source_paths` and raw-source entries in field-definition `inputs`; built-model input references remain. It retains business processes, fact types and modelling rationale, entity identities, grains, natural/surrogate/grain keys, canonical output names/descriptions/additivity, definition kind/explanation/literal value and built-model dependencies, output relationship key pairs and unmatched policy/consequences, plus all assumptions and unresolved questions. `summary` is excluded. Rationale, explanations and plan-level caveats remain intact for saved/harness plans that carry essential semantics there; no Python classifier filters prose. Definitions retain transformation effects, constants and generation meaning without their raw construction references. validation and persistence still receive the full `ConceptualPlan` (dbt receives it without `summary`); the selected dictionary is not a reparsable full plan.
 
 Conceptual instructions explain the actual profile definitions of null counts, non-null distinct counts and whole-column uniqueness, preventing `unique=false` alone from being treated as duplicate non-null key evidence. This does not establish uniqueness after transformations or for composite keys. Analysis instructions distinguish declared model semantics from exact built names/types and observed summaries, and require adopted business definitions to be labelled as assumptions without unsupported claims of authority. They treat caveats by their consequence to the request rather than as an investigation checklist, without treating model validation as proof of analytical correctness. Schemas and summaries stay intact: types, row counts and previews do not replace grain, field meaning, units or join/population semantics. The repair still receives the complete previous `AnalyticalPlan` and must emit a complete replacement. See [the churn evidence review](conceptual_analysis_flow_review.md) for measured payload reductions and remaining limits.
 
@@ -260,14 +261,14 @@ Conceptual instructions explain the actual profile definitions of null counts, n
 | `AnalyticalPlan.qualifications` | Reuse a common population across related views | Distinct IDs and SQL scope checked; `analysis_statement` resolves references and builds the population CTE |
 | `AnalysisSpec.query` | Final reproducible SQL with a direct or qualified path | `QueryDefinition.qualification_choice`, SQL policy, actual DuckDB execution |
 | `title`, `question` | Describe the actual result without promising an unavailable transformation | Passed to Plotting, run records and UI; prose meaning is not validated |
-| `concept_id` | Group related analyses of one concept | Stored on results/charts; Results groups by it. It neither creates charts nor reaches Plotting's current prompt. |
+| `concept_id` | Group related analyses of one concept | Stored on results/charts; the Analysis tab groups by it. It neither creates charts nor reaches Plotting's current prompt. |
 | `population_definition`, `observation_rule`, `rationale` | Explain included population, extra rules and analytical method, separately from presentation intent | Stored with the proposal and delivered to Plotting in `analytical_result`; used in UI methodology. Not verified against SQL. |
 | `grain` | Describe one returned row precisely | Delivered to Plotting and UI/dormant Finding; no automatic check that SQL rows match this prose |
 | `dimensions`, `measures` | Annotate returned fields, units/calculation basis and additivity | Declared field names must exist. Descriptions, semantic types and additivity reach Plotting. Code does not require all result columns to be annotated or declarations to be unique. |
 | `AnalysisMeasure.components` | Project actual numeric numerator and denominator fields | Acceptance checks both references are present and numeric and `scale` is finite and positive. It does not prove the ratio expression uses them. |
 | `variant_field` | Identify alternate views through distinct row values, including null | Acceptance checks the field and planned chart count; `representation_selections` expands values into exact filters. It does not select measure columns. |
 | `visualisation_goal` | Distinguish essential comparisons from supporting context using returned rows; leave channels/functions to Plotting and state material presentation limitations | Delivered as free-form text to Plotting. Analysis instructions require checking the final query and scheduled result shape against those comparisons. There is no structured required-measure/view contract or semantic feasibility validator. |
-| `AnalyticalPlan.warnings` | Remaining assumptions, data or presentation limitations | Added to run `quality_warnings` and shown in Technical Details; not delivered to Plotting |
+| `AnalyticalPlan.warnings` | Remaining assumptions, data or presentation limitations | Added to run `quality_warnings` and shown in Inspect; not delivered to Plotting |
 
 **SQL paths:**
 
@@ -336,9 +337,9 @@ The Plotting system prompt directs geographic point locations in latitude/longit
 
 **Rendering:** the scoped schema copies the exact selection and captures frame/title. It validates references, invokes the same `render_plot` used by the final workflow guard, and rejects zero traces for a nonempty selection. `render_plot` filters rows and makes one supported Plotly chart. Express functions retain their existing path. Native `heatmap`/`contour` delegate to `render_grid`, which pivots explicitly mapped x/y/z cell fields without aggregation or interpolation. Duplicate cells, missing coordinates and nonnumeric z values are rejected. Heatmaps preserve first-seen category ordering and missing cells. Contours use sorted numeric coordinates and require at least one complete adjacent grid cell; scattered points alone are rejected with feedback explaining that Analysis must supply surface values. Both native traces disable gap connection. Surface construction, resolution, extent and calculation remain Analysis decisions and belong in its SQL and existing methodology fields. `imshow` still uses the full selected frame without column mappings. There is no mixed-chart overlay or independent secondary-axis builder.
 
-**Correction and failure:** `ValueError`, `TypeError`, `KeyError` and `NotImplementedError` from candidate checks/rendering become a concise `PlotValidationError`. Unsupported arguments are reported together rather than one option per correction; feedback asks the agent to retain the essential comparisons. Pydantic validation feeds errors into Strands' existing structured-output correction conversation. Plotting passes `limits={'turns': 7}`; inspection, output and correction all consume that allowance. The final workflow guard repeats candidate validation. The workflow catches exceptions from the per-chart agent invocation and final candidate validation, including Bedrock/provider/transport failures, missing structured output, local invocation limits and rendering errors. It records the chart as skipped and continues to the next selection. Shared-budget violations use `RunBudgetExceededError`; during Plotting they record the current skipped chart and end scheduling without further model calls, preserving completed charts and allowing dashboard completion. Source-frame loading, selection scheduling, chart-count checks and chart file writes remain outside that catch and propagate to run failure. There is no outer plotting retry loop. Skipped-chart errors remain in persisted attempts/events and Technical Details; the live stream omits Plotting failure/model-failure notices.
+**Correction and failure:** `ValueError`, `TypeError`, `KeyError` and `NotImplementedError` from candidate checks/rendering become a concise `PlotValidationError`. Unsupported arguments are reported together rather than one option per correction; feedback asks the agent to retain the essential comparisons. Pydantic validation feeds errors into Strands' existing structured-output correction conversation. Plotting passes `limits={'turns': 7}`; inspection, output and correction all consume that allowance. The final workflow guard repeats candidate validation. The workflow catches exceptions from the per-chart agent invocation and final candidate validation, including Bedrock/provider/transport failures, missing structured output, local invocation limits and rendering errors. It records the chart as skipped and continues to the next selection. Shared-budget violations use `RunBudgetExceededError`; during Plotting they record the current skipped chart and end scheduling without further model calls, preserving completed charts and allowing dashboard completion. Source-frame loading, selection scheduling, chart-count checks and chart file writes remain outside that catch and propagate to run failure. There is no outer plotting retry loop. Skipped-chart errors remain in persisted attempts/events and Inspect.
 
-**Artifacts and associations:** successful nonempty charts are `chart_<result_index>_<variant_index>.json`; empty-result charts are `chart_<result_index>.json`. `charts` entries carry `result_index`, `concept_id`, `title`, `file`. `plot_specs` contains successful specs and null for an empty-result figure; skipped charts add no spec. Its list index is not a reliable result index. Skipped `plot_attempts` include result/concept/relation/selection and error; accepted attempts currently contain title, status and plot only. Results joins charts by `result_index` and groups analyses by `concept_id`.
+**Artifacts and associations:** successful nonempty charts are `chart_<result_index>_<variant_index>.json`; empty-result charts are `chart_<result_index>.json`. `charts` entries carry `result_index`, `concept_id`, `title`, `file`. `plot_specs` contains successful specs and null for an empty-result figure; skipped charts add no spec. Its list index is not a reliable result index. Skipped `plot_attempts` include result/concept/relation/selection and error; accepted attempts currently contain title, status and plot only. The Analysis tab joins charts by `result_index` and groups analyses by `concept_id`.
 
 ## Finding and evidence path — disabled
 
@@ -424,7 +425,7 @@ load_saved_run(path: str | Path) -> RunState
 | --- | --- | --- |
 | Identity/settings: `run_id`, `run_dir`, `request`, `started_at_utc`, `release_settings`, `contract_version`, `strands_version`, `cost_experiments` | `_run` and workspace | UI, trace metadata, diagnostics, ledger |
 | Sources: `raw_names`, `profiles`, `relationships`, `experiment`, `storage_cleanup` | `_prepare_sources`, provenance, cleanup | Conceptual/dbt, source previews, quality warnings, ledger |
-| Models: `plan`, `conceptual_attempts`, `dbt_attempts`, `dbt_explanation`, `dbt_runs`, `dbt_results`, `repair_attempts`, `model_names`, `model_schemas` | Conceptual/dbt workflow | Analysis, model diagram, Technical Details and progress |
+| Models: `plan`, `conceptual_attempts`, `dbt_attempts`, `dbt_explanation`, `dbt_runs`, `dbt_results`, `repair_attempts`, `model_names`, `model_schemas` | Conceptual/dbt workflow | Analysis, model diagram, Inspect and progress |
 | Analysis: `analysis`, `analysis_attempts`, `analysis_results`, `metrics` | `_accept_analysis` | Plot scheduling, UI methodology, dormant findings, ledger |
 | Charts: `charts`, `plot_specs`, `plot_attempts` | `_render_visualisations` | Results, timeline, diagnostics, ledger |
 | Finding compatibility: `findings`, `finding_attempts`, `evidence` | Empty in active `_run`; dormant generator when explicitly called | Saved findings, evidence and methodology views |
@@ -454,15 +455,18 @@ Per-run layout is owned by `RunWorkspace`:
 
 | UI surface / helper | Data path and behavior |
 | --- | --- |
-| Run: `render_run`, `_collect_run`, `render_timeline`, `render_stream` | Active fragment polls every 0.5 seconds. Draft inputs remain in Streamlit session state. Stage expanders use run/phase keys with a pending/started suffix: the first phase activity mounts a new, initially expanded field once. Its key and initial expanded value then remain constant through polling, repair and completion, preserving the user’s open/closed choices; older fields are not automatically closed. Stage progress derives from event strings. The chronological stream retains the full filtered chronology without an entry cap. Recorded tool-use inputs summarise query relations and high-level activities (combining data, selecting rows, calculating summaries, comparing groups and ordering), or schema/category inspections, without displaying SQL expressions; results update the same entry through `(call_id, toolUseId)` correlation, showing preview row counts, truncation, fields and single-row scalar values rather than row dumps. Completed assistant messages supply inputs; legacy tool-name-only events are omitted because they carry no useful detail. Pending inspections remain marked until a correlated tool result is recorded. Conceptual rejection/repair pairs with identical structured issues become one correction entry listing each issue path/message, supplied and expected values, and retry status. Query expressions and raw tool/stage error text, including stack traces and database diagnostics, stay out of the chronological stream. Tool errors and stage/model failures use brief notices pointing to Technical Details, and repair events use a short correction notice. Result field/value summaries are shortened to 240 characters; structured Conceptual reference-validation issues are retained. Milestones and concise plan summaries remain visible; Plotting failure/model-failure notices are omitted from the stream while remaining in Technical Details and persisted events. Raw model prose, cache/cycle bookkeeping and payload dumps remain in Technical Details and on disk in full. |
-| Results: `render_results` | Always shows outcome and usage when state exists; chart dashboard requires `status == 'complete'`. Groups analyses by concept, joins charts by result index, shows methodology and any saved findings. For runs with `plot_attempts`, only analyses with completed charts appear, so skipped and unattempted analyses leave no empty headings or failure notices; older records retain legacy chart-file fallback. Quality warnings and skipped-chart diagnostics appear under their respective stages in Technical Details, without yellow warning boxes on Results; missing chart artifacts use a caption. The optional trace link is an H2 heading labelled “Langfuse Full Trace”. A failed run's accepted charts are not shown as a dashboard. |
-| Data Model: `render_data_model` | Uses plan and built schemas for the ERD; edges use declared key pairs. Reads raw/main table previews from the saved database, including for failed runs. Supports older `target_model` nesting as a display fallback. |
-| Technical Details: `render_technical` | Reads attempts, stage events, dbt outputs and recorded model messages/contracts; offers the run dictionary as a JSON download. Source profiling, Conceptual modelling, Analysis and Plotting each have a collapsed “Unresolved issues” field. Duplicate/orphan notices derive from source records; Analysis warnings and skipped-chart errors stay with their owning stages. Conceptual assumptions and unresolved questions sit inside its field. Saved finding caveats have their own interpretation section; legacy aggregate warnings without attributable provenance appear under Other run diagnostics rather than being assigned a guessed stage. |
-| Progress: `project_progress`, `STAGE_PHASE`, `PHASES`, `WORKFLOW_STAGES` | Projects stage/kind strings into phases and repair counts. Above the live-stream toggle, `render_stage_progress` shows native buttons for Conceptual Model → Dimensional Model → Analysis → Plotting: future stages are muted, active stages green, completed stages checked and failures marked separately. The same indicator appears in saved-run views. Clicking a button opens the matching keyed native expander through session state and a small browser helper scrolls it into view. The four expanders use stable labels ending in “Stage”; status appears inside. Expanders track native open/closed state across polling; first activity still opens each stage once. A terminal complete record marks phases complete even when historical events are missing. The dormant finding phase is omitted from the live timeline when it has no events. UI projection does not control execution. |
+| Run: `render_run`, `_collect_run` | Above the tabs, `render_run_header` (its own fragment, polling every 0.5 seconds only while a job exists) shows, for the live job's `current` record or else the stored result: a bordered question box (`story_cards(state)["question"]`, full request in an expander), the six `metrics` (terminal records only) and `render_agent_strip`, which also drives live runs. The Run tab keeps the instructions, demo buttons, uploader, limits caption, question box and Start button, submission errors, and a "Latest run" block (outcome, "Open dashboard" to 1 · Data, usage for a failed run). The workflow-stage expanders and the live chronological stream toggle were removed; the Run fragment polls every 0.5 seconds while a job exists. In a saved run the tab shows only `render_outcome` and a caption that model execution is disabled. Draft inputs remain in Streamlit session state. |
+| 1 · Data: `render_data` | One expander per source file (name, rows, columns) with the raw-table preview and column profile from the saved database. |
+| 2 · What the agent noticed: `render_noticed` | Three columns of bordered cards (Noticed, Assumed, Couldn't settle with an `open` badge) from `story_cards`; the full text sits in an "In the agent's words" expander when it differs from the headline. |
+| 3 · The model: `render_model` | Uses plan and built schemas for the ERD; edges use declared key pairs. Table/Role/One-row-is table (first sentence of the grain). An expander "Built tables" holds the validation message, built-table preview and schema, read from the saved database, including for failed runs. Supports older `target_model` nesting as a display fallback. |
+| 4 · Why it's built this way: `render_why` | One card per fact (fact-note headline, `modelling_rationale` in the expander) with its Joins-to/On table; a dbt data-test success box ("on the first attempt" only without dbt repair) and the `dbt_explanation` expander. |
+| 5 · Analysis: `render_analysis` | Requires `status == 'complete'`, otherwise shows the outcome. Groups analyses by concept, joins charts by result index; per concept a title and question caption, charts, any saved findings and evidence, and a "How this was calculated" expander. For runs with `plot_attempts`, only analyses with completed charts appear, so skipped and unattempted analyses leave no empty headings or failure notices; older records retain legacy chart-file fallback. Skipped-chart diagnostics appear in Inspect; missing chart artifacts use a caption. A failed run's accepted charts are not shown as a dashboard. |
+| Inspect: `render_inspect` | Top to bottom: when `langfuse_trace_url` exists, a bordered panel "The full agent trace, in Langfuse" with an "Open this run's trace" link button (no panel without a link; it makes no claim about public access); `render_usage` and a run ID/status/duration caption; "Failure diagnostics" when the run failed; an "Unresolved issues by stage" expander holding Source profiling (orphans, duplicate rows), Conceptual modelling (assumptions, unresolved questions), Analysis warnings, saved finding caveats, Plotting skipped charts and Other run diagnostics (legacy aggregate warnings without attributable provenance, not assigned a guessed stage); a "Conceptual model tables" expander (`_conceptual`: full grains, business process/entity, which tabs 3 and 4 do not show); "Validation and repairs"; "All recorded events"; one expander per passed dbt command; and the run dictionary as a JSON download. Raw model messages and contract schemas are not shown in the app; they stay in Langfuse and in the run's events on disk. |
+| Progress: `project_progress`, `STAGE_PHASE`, `PHASES`, `WORKFLOW_STAGES` | Projects stage/kind strings into phases and repair counts. `render_agent_strip` (in `live.py`, data only from `story.py`) shows four bordered agent boxes with arrows: an “Agent N” badge by status (complete green ✓, running blue with the spinner, pending grey, failed red ✗), name, model · seconds, description and a “What it did ▾ / Hide log ▴” button. One log is open at a time (session key `_open_agent`), shown below the row as `log_text(agent_log(events, stages))`; during a live run it updates with the header fragment’s polling. The stage buttons, scroll helper and stage expanders are removed. A terminal complete record marks phases complete even when historical events are missing. UI projection does not control execution. |
 | Formatting: `format_chart`, `display_table`, `concise_numbers`, `finding_bullets` | Formats loaded display objects and limits displayed finding bullets. Figure title is removed for UI presentation; saved chart files and analytical tables are not rewritten. |
 | Saved mode: `load_saved_run` | Reads a directory's `result.json` or explicit file, requires run ID and terminal status, and replaces `run_dir` with the selected copy's directory. No Pydantic migration or workflow is invoked. |
 
-Saved dashboards need the chart/database artifacts they display. The loader checks record shape/status, not completeness of every artifact; views handle missing charts/databases. `ui.live.snapshot_path` can derive a snapshot path from a dbt artifact event, but current polling uses the known `RunJob.workspace.result_path`.
+Saved dashboards need the chart/database artifacts they display. The loader checks record shape/status, not completeness of every artifact; views handle missing charts/databases. Current polling uses the known `RunJob.workspace.result_path`.
 
 ## Settings, budgets, telemetry, and deployment
 
@@ -476,7 +480,7 @@ Saved dashboards need the chart/database artifacts they display. The loader chec
 | Admission and runtime | `daily_runs`, `cooldown_seconds`, `run_seconds`, `max_model_calls`, `max_cost_usd`, `max_output_tokens`; manager, model hooks, dbt and provider calls |
 | Output count | `max_analyses`, `max_charts`; Analysis context, acceptance and chart scheduling |
 | Database/workspace | `threads`, `memory_mb`, `spill_mb`, `workspace_bytes`, `retention_seconds`, `dbt_seconds`, `read_seconds`; connections, subprocesses, supervision and cleanup |
-| Independent behavior controls | `MODELLM_COST_EXPERIMENTS` controls context/caching/offloading; `MODELLM_SHOW_LIVE_STREAM` controls initial UI stream visibility; Langfuse variables configure optional export |
+| Independent behavior controls | `MODELLM_COST_EXPERIMENTS` controls context/caching/offloading; `MODELLM_SHOW_LIVE_STREAM` is obsolete (the app no longer reads it; the ECS template still sets it); Langfuse variables configure optional export |
 
 Numeric limits read `MODELLM_<FIELD_NAME_IN_UPPERCASE>`. Default production admission/output caps include 10 runs/day, 60-second cooldown, 1,800-second run, 60 internal model calls, USD 3 reported estimated cost, 8 analyses and 12 charts. Development defaults those optional caps to `None`; explicit overrides still apply. Both modes retain configured database, workspace and subprocess limits. Default run root is `runs` in development and `/data/runs` in production, resolved to an absolute path.
 
@@ -486,7 +490,7 @@ Numeric limits read `MODELLM_<FIELD_NAME_IN_UPPERCASE>`. Default production admi
 
 **Experiment ledger:** `provenance(paths)` fingerprints current source/lock/config inputs and uploaded files and records available Git/container metadata. `record_run(root, state)` writes `<runs_root>/experiments/ledger.csv`, `agent_usage.csv`, and `overview.md` under a file lock; optional scenario labels come from `scenarios.csv`. `refresh(root)` rebuilds entries from saved result files. The detailed record remains `result.json`; the ledger is a derived view.
 
-**Telemetry:** `worker.main` configures optional Langfuse once. `workflow_span` encloses execution; `stage_span` adds attempt/result attributes, while native Strands model/tool spans share the trace. `reject_attempt` marks handled validation failures. Run state stores an optional link to the existing trace; `finish_workflow_trace` exports an outcome summary and `flush_telemetry` performs best-effort normal-exit flushing. Public trace publication is controlled by `MODELLM_LANGFUSE_PUBLIC`, which defaults to `true`. The existing Results link uses the SDK trace URL; published traces are accessible without a Langfuse login. `infra/service.yaml` also defaults `LangfusePublic` to `true`, and `infra/deploy.py` explicitly sets it to `true` so existing stacks switch on the next deployment. Publication applies to new traces, including captured prompts/tool content; previously private saved traces are not retroactively published. Telemetry keys are read from environment rather than the run settings snapshot. Export failures are logged and do not become stage acceptance decisions.
+**Telemetry:** `worker.main` configures optional Langfuse once. `workflow_span` encloses execution; `stage_span` adds attempt/result attributes, while native Strands model/tool spans share the trace. `reject_attempt` marks handled validation failures. Run state stores an optional link to the existing trace; `finish_workflow_trace` exports an outcome summary and `flush_telemetry` performs best-effort normal-exit flushing. Public trace publication is controlled by `MODELLM_LANGFUSE_PUBLIC`, which defaults to `true`. The existing trace link (top of Inspect, shown whenever a trace link exists) uses the SDK trace URL; published traces are accessible without a Langfuse login. `infra/service.yaml` also defaults `LangfusePublic` to `true`, and `infra/deploy.py` explicitly sets it to `true` so existing stacks switch on the next deployment. Publication applies to new traces, including captured prompts/tool content; previously private saved traces are not retroactively published. Telemetry keys are read from environment rather than the run settings snapshot. Export failures are logged and do not become stage acceptance decisions.
 
 In public mode, `current_langfuse_trace_url` marks both the active workflow and an immediately completed `modellm.trace_publication` child span public. The child shares the existing trace ID and application export scope, making the publication flag exportable before the potentially long-running workflow root closes. A Japan Cloud diagnostic reproduced anonymous legacy observation-detail HTTP 401 responses with a public aged root; the short publication span restored HTTP 200 and populated input/output while retaining the same SDK, credentials and detail endpoint. This is trace publication metadata, with no model invocation or duplicated analytical payload. Private mode emits no publication child. Native-SDK telemetry tests verify the public child can export while the workflow remains open and shares its parent/trace identity.
 
@@ -494,7 +498,7 @@ In public mode, `current_langfuse_trace_url` marks both the active workflow and 
 
 `ServiceSchedule` in `infra/service.yaml` uses Application Auto Scaling scheduled actions to set desired count to one at 08:00 and zero at 20:00 in `Australia/Brisbane` (fixed AEST, UTC+10 year-round). This creates no EventBridge Scheduler resource and Application Auto Scaling has no additional charge. The site and task-local artifacts are unavailable after scale-in; CloudWatch logs and ECR storage may continue to incur charges. `infra/deploy.py` computes the current desired count in the same timezone and skips the HTTPS check when the site is scheduled off. `infra/deployment-roles.yaml` grants the Application Auto Scaling permissions and service-linked-role creation needed for this schedule.
 
-`infra/smoke.py` is also an executable top-level script: it checks restricted dbt and Streamlit health plus worker failure/cleanup without a model call. `infra/smoke.sh` runs it against a container. CI in `.github/workflows/test.yml` performs locked dependency installation, lock checking, pytest, CloudFormation lint, image build and smoke checks. The deploy workflow repeats those gates and publishes/deploys an immutable image for the configured merged dev-to-master or manual master route. The local `.env` is not loaded automatically by Python/Streamlit: use `uv run --env-file .env --frozen streamlit run app.py` or export values. It is excluded from the image; ECS receives only template environment/secrets plus Python defaults. File count is hard-coded at 2–6 in UI/submission/ingestion; row caps count parsed records, not physical text lines. All 21 numeric run settings, including upload/source limits and retention, are exposed as CloudFormation parameters and explicitly injected into ECS. ECS defaults include 20 runs/day, USD 2 estimated cost/run, 4 analyses, 5 charts, 20,000 rows and 30 columns per file; other numeric defaults match Python production defaults. The Fargate task is sized at 1 vCPU and 2 GiB; `MemoryMb` caps DuckDB at 1,024 MiB, leaving the remaining task memory for the application/runtime and 128 MiB tunnel sidecar. The Langfuse endpoint defaults to https://jp.cloud.langfuse.com. ECS LiveEnabled defaults to true and MODELLM_SHOW_LIVE_STREAM is explicitly 1. MODELLM_PROD stays true, runs use /data/runs, AWS credentials come from the task role, and tunnel/optional telemetry credentials come from Secrets Manager via the execution role. Existing stack parameter values and explicit CFN_PARAMETERS override changed template defaults; the parameter example includes all numeric settings for alignment. The local .env is not read during deployment. The legacy `MODELLM_DUCKDB_RETENTION_DAYS` / `MODELLM_DUCKDB_BUDGET_BYTES` settings affect only the inactive database-only cleanup helper. These files describe deployment behavior; documenting them does not execute a deployment.
+`infra/smoke.py` is also an executable top-level script: it checks restricted dbt and Streamlit health plus worker failure/cleanup without a model call. `infra/smoke.sh` runs it against a container. CI in `.github/workflows/test.yml` performs locked dependency installation, lock checking, pytest, CloudFormation lint, image build and smoke checks. The deploy workflow repeats those gates and publishes/deploys an immutable image for the configured merged dev-to-master or manual master route. The local `.env` is not loaded automatically by Python/Streamlit: use `uv run --env-file .env --frozen streamlit run app.py` or export values. It is excluded from the image; ECS receives only template environment/secrets plus Python defaults. File count is hard-coded at 2–6 in UI/submission/ingestion; row caps count parsed records, not physical text lines. All 21 numeric run settings, including upload/source limits and retention, are exposed as CloudFormation parameters and explicitly injected into ECS. ECS defaults include 20 runs/day, USD 2 estimated cost/run, 4 analyses, 5 charts, 20,000 rows and 30 columns per file; other numeric defaults match Python production defaults. The Fargate task is sized at 1 vCPU and 2 GiB; `MemoryMb` caps DuckDB at 1,024 MiB, leaving the remaining task memory for the application/runtime and 128 MiB tunnel sidecar. The Langfuse endpoint defaults to https://jp.cloud.langfuse.com. ECS LiveEnabled defaults to true and MODELLM_SHOW_LIVE_STREAM is explicitly 1 (obsolete: the app no longer reads it). MODELLM_PROD stays true, runs use /data/runs, AWS credentials come from the task role, and tunnel/optional telemetry credentials come from Secrets Manager via the execution role. Existing stack parameter values and explicit CFN_PARAMETERS override changed template defaults; the parameter example includes all numeric settings for alignment. The local .env is not read during deployment. The legacy `MODELLM_DUCKDB_RETENTION_DAYS` / `MODELLM_DUCKDB_BUDGET_BYTES` settings affect only the inactive database-only cleanup helper. These files describe deployment behavior; documenting them does not execute a deployment.
 
 ## Coupling and verification map
 
@@ -633,6 +637,19 @@ ConceptualPlan(Contract)
   facts: list[FactPlan]  [required]
   assumptions: list[str]  [required]
   unresolved_questions: list[str]  [required]
+  summary: PlanSummary | None  [default None]
+PlanSummary(Contract)
+  question: str  [required]
+  observations: list[SummaryCard]  [required]
+  assumptions: list[SummaryCard]  [required]
+  open_questions: list[SummaryCard]  [required]
+  fact_notes: list[FactNote]  [required]
+SummaryCard(Contract)
+  headline: str  [required; 15 words or fewer]
+  detail: str  [required]
+FactNote(Contract)
+  fact: str  [required]
+  headline: str  [required]
 ```
 
 ```text
@@ -1179,6 +1196,7 @@ _live_access(settings)
 _collect_run()
 _insert_demo_data(demo: str)
 _populate_demo_uploads(uploader_key)
+render_run_header()
 render_run(state: RunState | None, *, saved=False)
 render_app(*, saved_run=None)
 ```
@@ -1186,24 +1204,10 @@ render_app(*, saved_run=None)
 ### Signatures in [src/ui/live.py](src/ui/live.py)
 
 ```text
-_plan_summary(stage, payload)
-_short(value, limit=240)
-_query_description(sql)
-_tool_description(name, payload)
-_tool_result(result)
-_result_description(result)
-_validation_summary(event, retrying)
-stream_text(events)
-stream_text.append(event, message)
-render_stream(events)
 _proposals(events, name)
-_reasoning(events)
 _conceptual(state, events, *, decisions_as_table=False)
-_dbt(state, events)
-render_stage_progress(state: RunState | RunProgress) -> int | None
-_scroll_to_stage(key: str) -> None
-render_timeline(state: RunState | RunProgress, *, focus_phase: int | None=None)
-snapshot_path(events)
+_toggle_agent(name: str) -> None
+render_agent_strip(state: RunState | RunProgress) -> None
 ```
 
 ### Signatures in [src/ui/model_diagram.py](src/ui/model_diagram.py)
@@ -1248,11 +1252,17 @@ usage_for(state: RunState)
 render_progress(phases)
 render_outcome(state: RunState)
 render_usage(state: RunState)
-render_results(state: RunState | None)
+_no_run(message="Run an analysis to see this tab.")
 _preview(database, schema, name)
-render_data_model(state: RunState | None)
+_card(headline, detail=None, *, badge=None)
+_target(state)
+render_data(state: RunState | None)
+render_noticed(state: RunState | None)
+render_model(state: RunState | None)
+render_why(state: RunState | None)
+render_analysis(state: RunState | None)
 _unresolved_issues(issues, *, key)
-render_technical(state: RunState | None)
+render_inspect(state: RunState | None)
 ```
 
 ### Signatures in [src/usage.py](src/usage.py)

@@ -58,6 +58,8 @@ Resources:
               - Effect: Allow
                 Action:
                   - ecr:BatchCheckLayerAvailability
+                  # Docker's push checks existing manifests with HEAD requests, which ECR authorises as BatchGetImage.
+                  - ecr:BatchGetImage
                   - ecr:InitiateLayerUpload
                   - ecr:UploadLayerPart
                   - ecr:CompleteLayerUpload
@@ -159,6 +161,10 @@ Resources:
                   - application-autoscaling:ListTagsForResource
                   - application-autoscaling:TagResource
                   - application-autoscaling:UntagResource
+                  # Listed by the ScalableTarget resource handler for create and update (CloudFormation registry schema).
+                  - cloudwatch:DescribeAlarms
+                  - cloudwatch:PutMetricAlarm
+                  - cloudwatch:DeleteAlarms
                 Resource: '*'
                 Condition:
                   StringEquals: {aws:RequestedRegion: !Ref 'AWS::Region'}

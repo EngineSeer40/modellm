@@ -64,6 +64,10 @@ Input references use `kind`, `column` and either `dataset` for a source field or
 Use exact names from this run; descriptions are not references.
 `grain_key_fields` is an empty list when no enforceable identity is established.
 
+## Plain-English summary
+
+Also fill `summary` for a non-specialist reader. Headlines are short plain phrases without table or column identifiers where a plain phrase will do, each backed by a detail. `observations` are what you noticed in the source data that shaped the model. `assumptions` and `open_questions` restate the plan's `assumptions` and `unresolved_questions` one for one, in the same order. Add one `fact_notes` entry per fact. The summary restates the plan; it does not add or change modelling decisions.
+
 ## Revision behaviour
 
 On revision, use the rejected plan and supplied issues. Retain decisions not implicated by the supplied issues unless correcting the plan requires changing them.

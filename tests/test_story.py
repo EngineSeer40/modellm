@@ -1,0 +1,106 @@
+from src.ui.progress import STAGE_PHASE
+from src.ui.story import AGENTS, agent_groups, agent_log, log_text, metrics, model_label, story_cards
+
+
+def ev(stage, kind, message="", second=0):
+    return {"time": f"2026-01-01T10:00:{second:02d}+00:00", "stage": stage, "kind": kind, "message": message}
+
+
+def test_every_stage_belongs_to_one_agent_and_unknown_stages_are_ignored():
+    owners = [stage for agent in AGENTS for stage in agent["stages"]]
+    assert len(owners) == len(set(owners))
+    assert set(STAGE_PHASE) - set(owners) == {"analytical finding"}
+    state = {"events": [ev("analytical finding", "start"), ev("mystery", "start")], "status": "running"}
+    assert {g["status"] for g in agent_groups(state)} == {"pending"}
+
+
+def test_agent_durations_models_and_status():
+    state = {
+        "status": "running",
+        "release_settings": {"model_id": "au.anthropic.claude-sonnet-4-6",
+                             "plotting_model_id": "au.anthropic.claude-haiku-4-5-20251001-v1:0"},
+        "events": [ev("loading data", "start", second=0), ev("conceptual modelling", "done", second=20),
+                   ev("generating dbt models", "start", second=21), ev("dbt compile/build/test", "start", second=51)],
+    }
+    groups = agent_groups(state)
+    assert [g["status"] for g in groups] == ["complete", "running", "pending", "pending"]
+    assert groups[0]["seconds"] == 20 and groups[1]["seconds"] == 30
+    assert [g["model"] for g in groups] == ["Sonnet 4.6", "Sonnet 4.6", "Sonnet 4.6", "Haiku 4.5"]
+    assert agent_groups({**state, "status": "failed"})[1]["status"] == "failed"
+    assert model_label("custom-model") == "custom-model"
+
+
+def test_log_filters_bookkeeping_collapses_queries_and_keeps_first_narration_line():
+    stages = AGENTS[2]["stages"]
+    events = [
+        ev("analytical interpretation", "start", "Begin", 1),
+        ev("analytical interpretation", "cache_usage", "x", 2),
+        ev("analytical interpretation", "model_call", "Calling model", 3),
+        ev("analytical interpretation", "model_text", "First line\nsecond", 4),
+        ev("analytical interpretation", "model_message", "bookkeeping", 5),
+        ev("analytical interpretation", "model_text", " more fragment", 6),
+        ev("analytical interpretation", "tool_call", "query_data", 7),
+        ev("analytical interpretation", "tool_call", "query_data", 8),
+        ev("analytical interpretation", "tool_call", "query_data", 9),
+        ev("analytical interpretation", "model_call", "au.anthropic.claude-sonnet-4-6 completed in 3s", 10),
+        ev("analysis acceptance", "failure", "bad", 11),
+        ev("visualisation generation", "start", "other agent", 12),
+    ]
+    lines = agent_log(events, stages)
+    assert [l.text for l in lines] == ["Begin", "💬 First line", "ran a query against the model",
+                                       "Sonnet 4.6 completed in 3s", "bad"]
+    assert lines[1].text == "💬 First line"
+    assert lines[2].count == 3 and "×3" in log_text(lines)
+    assert lines[4].mark == "✗"
+
+
+def test_python_stages_are_labelled():
+    lines = agent_log([ev("loading data", "start", "Reading files")], AGENTS[0]["stages"])
+    assert lines[0].text == "(Python) Reading files"
+
+
+def test_metrics_from_terminal_record_and_missing_usage():
+    state = {
+        "raw_names": ["a", "b"], "model_names": ["x"], "charts": [{}, {}, {}],
+        "dbt_results": [{"name": "test.m.a", "status": "pass"}, {"name": "test.m.b", "status": "fail"},
+                        {"name": "model.m.c", "status": "success"}],
+        "usage": {"total": {"estimated_cost_usd": 1.297}},
+        "events": [ev("loading data", "start", second=0), ev("dashboard completion", "done", second=42)],
+    }
+    assert metrics(state) == {"Source files": "2", "Model tables": "1", "Data tests": "1 / 2", "Charts": "3",
+                              "Run time": "42s", "Model cost": "$1.30"}
+    assert metrics({k: v for k, v in state.items() if k != "usage"})["Model cost"] is None
+
+
+def test_cards_from_contract_5_summary():
+    state = {
+        "request": "ignored",
+        "plan": {"facts": [{"name": "fact_a", "modelling_rationale": "Long reason."}],
+                 "summary": {"question": "Who churns?",
+                             "observations": [{"headline": "Two sales files", "detail": "Detail"}],
+                             "assumptions": [{"headline": "Ids unique", "detail": "Why"}],
+                             "open_questions": [{"headline": "Are ids complete?", "detail": "Unclear"}],
+                             "fact_notes": [{"fact": "fact_a", "headline": "One row per line"}]}},
+    }
+    cards = story_cards(state)
+    assert cards["question"] == "Who churns?"
+    assert cards["noticed"] == [{"headline": "Two sales files", "detail": "Detail"}]
+    assert cards["assumed"][0]["headline"] == "Ids unique" and cards["unsettled"][0]["detail"] == "Unclear"
+    assert cards["fact_notes"] == [{"fact": "fact_a", "headline": "One row per line", "detail": "Long reason."}]
+
+
+def test_fallback_cards_from_contract_4_plan():
+    state = {
+        "request": "\n  Which stores perform best?\nMore text",
+        "plan": {"assumptions": ["Ids are unique. Because reasons."], "unresolved_questions": ["Are ids complete?"],
+                 "facts": [{"name": "fact_a", "modelling_rationale": "Line grain. It is atomic."}]},
+        "events": [ev("conceptual modelling", "model_text", "I looked at"), ev("conceptual modelling", "model_text", " the files. Next."),
+                   ev("conceptual modelling", "tool_call", "ConceptualPlan"), ev("conceptual modelling", "model_text", "Done.")],
+    }
+    cards = story_cards(state)
+    assert cards["question"] == "Which stores perform best?"
+    assert cards["assumed"] == [{"headline": "Ids are unique.", "detail": "Ids are unique. Because reasons."}]
+    assert cards["unsettled"][0]["headline"] == "Are ids complete?"
+    assert cards["fact_notes"] == [{"fact": "fact_a", "headline": "Line grain.", "detail": "Line grain. It is atomic."}]
+    assert cards["noticed"][0]["detail"] == "I looked at the files. Next. Done."
+    assert cards["noticed"][0]["headline"] == "I looked at the files."
