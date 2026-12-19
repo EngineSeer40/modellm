@@ -60,3 +60,11 @@ def test_saved_run_tab_has_no_stream_or_stage_expanders(tmp_path, monkeypatch):
     assert not any(label.endswith("Stage") or "Chronological" in label for label in labels)
     assert not any(s.value == "Workflow stages" for s in app.subheader)
     assert any("saved run" in c.value.lower() and "disabled" in c.value.lower() for c in app.caption)
+
+
+def test_usage_and_download_live_in_inspect_not_analysis(tmp_path, monkeypatch):
+    app = _saved_run(tmp_path, monkeypatch, _plan())
+    analysis, inspect = app.tabs[5], app.tabs[6]
+    assert not any("usage and cost" in s.value for s in analysis.subheader)
+    assert any("usage and cost" in s.value for s in inspect.subheader)
+    assert [b.proto.label for b in inspect.get("download_button")] == ["Download run diagnostics · JSON"]

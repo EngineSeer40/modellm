@@ -60,3 +60,20 @@ def test_contract_4_run_renders_every_tab(tmp_path, monkeypatch):
     assert any("Are all ids present?" in m.value for m in app.markdown)
     assert any("2 of 2 data tests passed" in s.value and "first attempt" in s.value for s in app.success)
     assert len(app.get("plotly_chart")) == 1
+
+
+def test_contract_5_summary_reaches_question_line_and_cards(tmp_path, monkeypatch):
+    summary = {"question": "Who is leaving?",
+               "observations": [{"headline": "Two sales files overlap", "detail": "Same stores, two years."}],
+               "assumptions": [{"headline": "Ids are unique", "detail": "One system issues them."}],
+               "open_questions": [{"headline": "Are ids complete?", "detail": "Some may be missing."}],
+               "fact_notes": [{"fact": "fct_sales", "headline": "One row per sale line"}]}
+    app = _saved_run(tmp_path, monkeypatch, _plan(summary=summary))
+    assert not app.exception
+    values = [m.value for m in app.markdown]
+    assert "#### Who is leaving?" in values  # not the request's first line, "Count customers"
+    assert "Two sales files overlap" in values
+    assert "Ids are unique" in values
+    assert ":gray-badge[open] Are ids complete?" in values
+    assert "One row per sale line" in values
+    assert any(e.label == "In the agent's words" for e in app.expander)

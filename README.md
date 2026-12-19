@@ -4,7 +4,7 @@ ModeLLM turns a few related data files and a business question into a dimensiona
 
 Four AI agents work in sequence, and each one's output is checked before the next starts:
 
-1. **Modeller** profiles the files and designs the facts, dimensions and joins.
+1. **Modeller** designs the facts, dimensions and joins from the question and the files, which are loaded and profiled by ordinary code first.
 2. **dbt engineer** writes the dbt models, then builds and tests them in DuckDB.
 3. **Analyst** writes the SQL that answers the question from the tested models.
 4. **Plotter** chooses a chart for each result and draws it.

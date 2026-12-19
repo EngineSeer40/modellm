@@ -65,3 +65,53 @@ def test_agent_button_opens_its_log_and_switching_replaces_it(tmp_path, monkeypa
     assert len(logs) == 1 and "Built 3 model tables" in logs[0] and "Loaded 2" not in logs[0]
     app.button(key="agent_log_1").click().run(timeout=20)
     assert not _log(app)
+
+
+def _live_app(tmp_path, monkeypatch, *, settings):
+    """A synthetic job mid-run (Analyst not started): no model call, no manager."""
+    from types import SimpleNamespace
+
+    import src.ui.app as ui
+
+    current = {"status": "running", "request": "Which stores perform best?", "events": [
+        _event("loading data", "start", "Loading the files", 0),
+        _event("conceptual modelling", "done", "Plan accepted", 10),
+        _event("generating dbt models", "start", "Writing dbt models", 12),
+        _event("dbt compile/build/test", "start", "Building", 30),
+    ]}
+    result = tmp_path / "result.json"
+    result.write_text(json.dumps(current))
+    monkeypatch.setattr(ui, "run_manager", lambda: SimpleNamespace(settings=settings))
+    monkeypatch.setattr(sys, "argv", ["app.py"])
+    app = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py")
+    app.session_state["_run_job"] = {"workspace": SimpleNamespace(result_path=result),
+                                     "future": SimpleNamespace(done=lambda: False), "current": current}
+    return app.run(timeout=20)
+
+
+def _box_ids(app):
+    """Keys of the agent boxes, in page order (each box is a keyed container)."""
+    found = []
+
+    def walk(block):
+        for child in block.children.values():
+            if str(getattr(child, "key", None) or "").startswith("agent_box_"):
+                found.append(child.key)
+            if hasattr(child, "children"):
+                walk(child)
+    walk(app.main)
+    return found
+
+
+def test_live_run_marks_waiting_and_running_boxes_and_takes_models_from_manager(tmp_path, monkeypatch):
+    from src.config import ReleaseSettings
+
+    app = _live_app(tmp_path, monkeypatch, settings=ReleaseSettings())
+    assert not app.exception
+    assert _box_ids(app) == ["agent_box_complete_0", "agent_box_running_1",
+                             "agent_box_pending_2", "agent_box_pending_3"]
+    details = [c.value for c in app.caption]
+    assert "Sonnet 4.6 · 10 s" in details  # the live record has no release_settings: names come from the manager
+    assert "Haiku 4.5" in details and not any("0 s" in d and "Haiku" in d for d in details)  # waiting: no "0 s"
+    assert any("Working" in h.proto.body and "Sonnet 4.6 · 18 s" in h.proto.body for h in app.get("html"))
+    assert not app.metric  # headline numbers wait for a finished run
