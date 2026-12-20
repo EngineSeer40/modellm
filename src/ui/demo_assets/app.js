@@ -1,6 +1,11 @@
 "use strict";
 
-// Tabs: roving tabindex, arrow keys, Home and End.
+// The number of the tab whose panel holds an element.
+function panelNumber(element) {
+  return Number(element.closest('[role="tabpanel"]').id.replace("panel-", ""));
+}
+
+// Cards as tabs: roving tabindex, arrow keys, Home and End.
 (function () {
   const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
   function select(tab, focus) {
@@ -12,7 +17,6 @@
     });
     document.dispatchEvent(new CustomEvent("tabshown", {detail: tabs.indexOf(tab)}));
     if (focus) tab.focus();
-    tab.scrollIntoView({block: "nearest", inline: "nearest"});
   }
   tabs.forEach(function (tab, i) {
     tab.addEventListener("click", function () { select(tab, false); });
@@ -24,49 +28,14 @@
       select(tabs[next], true);
     });
   });
-  select(tabs[0], false);
 })();
 
-// Agent strip: one shared log panel, one agent open at a time.
-(function () {
-  const buttons = Array.from(document.querySelectorAll(".log-toggle"));
-  const panel = document.getElementById("agent-log");
-  const logs = Array.from(panel.querySelectorAll(".log"));
-  const grid = document.querySelector(".agents");
-  const phone = window.matchMedia("(max-width: 700px)");
-  let open = null;
-  // On a phone the log sits directly under the pressed agent's box; otherwise below the whole strip.
-  function place() {
-    if (phone.matches && open !== null) buttons[open].closest(".agent").after(panel);
-    else grid.after(panel);
-  }
-  function show(index) {
-    open = index;
-    place();
-    panel.hidden = index === null;
-    logs.forEach(function (log) { log.hidden = Number(log.dataset.agent) !== index; });
-    buttons.forEach(function (button) {
-      const on = Number(button.dataset.agent) === index;
-      button.setAttribute("aria-expanded", on ? "true" : "false");
-      button.classList.toggle("open", on);
-      button.textContent = on ? "Hide log ▴" : "What it did ▾";
-    });
-  }
-  buttons.forEach(function (button) {
-    button.addEventListener("click", function () {
-      const index = Number(button.dataset.agent);
-      show(open === index ? null : index);
-    });
-  });
-  phone.addEventListener("change", place);
-  show(null);
-})();
-
-// Model diagram: the page for the visitor's theme, loaded when the tab is first opened, switched if the theme changes.
+// Model diagram: the page for the visitor's theme, loaded when its panel is first opened, switched if the theme changes.
 (function () {
   const frame = document.querySelector("iframe.diagram");
   if (!frame) return;
   const dark = window.matchMedia("(prefers-color-scheme: dark)");
+  const mine = panelNumber(frame);
   let wanted = false;
   function load() {
     if (!wanted) return;
@@ -74,14 +43,17 @@
     if (frame.getAttribute("src") !== src) frame.setAttribute("src", src);
   }
   document.addEventListener("tabshown", function (event) {
-    if (event.detail === 2) { wanted = true; load(); }
+    if (event.detail === mine) { wanted = true; load(); }
   });
   dark.addEventListener("change", load);
 })();
 
-// Charts: Plotly's script loads when the Analysis tab is first opened, then every chart is drawn from its own file.
+// Charts: Plotly's script loads when the Plotter panel is first shown (at once, if the page opens on it), then every chart is drawn from its own file.
 (function () {
   const slots = Array.from(document.querySelectorAll(".chart[data-src]"));
+  if (!slots.length) return;
+  const panel = slots[0].closest('[role="tabpanel"]');
+  const mine = panelNumber(panel);
   const failure = document.getElementById("charts-error");
   const dark = window.matchMedia("(prefers-color-scheme: dark)");
   const config = {responsive: true, displaylogo: false, displayModeBar: "hover"};
@@ -107,6 +79,7 @@
     }).then(function (figure) {
       const layout = Object.assign({}, figure.layout, {autosize: true});
       delete layout.width;  // the saved width is fixed; the page decides
+      if (!layout.height) layout.height = 450;  // without one the chart takes its box's height
       slot.textContent = "";
       return Plotly.newPlot(slot, figure.data, layout, config).then(function () {
         return Plotly.relayout(slot, themed(slot.layout));
@@ -118,7 +91,7 @@
     failure.hidden = false;
   }
   function start() {
-    if (loading || !slots.length) return;
+    if (loading) return;
     loading = true;
     const script = document.createElement("script");
     script.src = "plotly.min.js";
@@ -131,10 +104,21 @@
     document.head.appendChild(script);
   }
   document.addEventListener("tabshown", function (event) {
-    if (event.detail !== 4) return;
+    if (event.detail !== mine) return;
     if (!ready) return start();
     // The window may have been resized while the tab was hidden.
     slots.forEach(function (slot) { if (slot.data) Plotly.Plots.resize(slot); });
   });
   dark.addEventListener("change", function () { if (ready) restyle(); });
+  if (!panel.hidden) start();  // the page opens on this panel: no click, no event
 })();
+
+// Show more / show less.
+document.querySelectorAll(".more-btn").forEach(function (button) {
+  const box = button.closest(".peek");
+  button.addEventListener("click", function () {
+    const open = box.classList.toggle("open");
+    button.setAttribute("aria-expanded", open ? "true" : "false");
+    button.textContent = open ? "show less" : "… show more";
+  });
+});

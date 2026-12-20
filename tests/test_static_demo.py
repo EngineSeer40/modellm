@@ -46,7 +46,7 @@ def test_page_holds_question_agents_and_cards(tmp_path):
     for name in ("Modeller", "dbt engineer", "Analyst", "Plotter"):
         assert name in html
     assert "Orders are <strong>line level</strong>" in html and "<code>text</code>" in html
-    assert "A saved run from 10 November 2026." in html and "Open this run's trace" in html
+    assert "Saved run from 10 November 2026" in html and "Open this run's trace" in html
     assert "<title>" in html and 'property="og:title"' in html
 
 
@@ -182,3 +182,119 @@ def test_every_file_the_page_refers_to_is_in_the_output_folder(tmp_path):
     assert all((out / ref).is_file() for ref in refs)
     assert (out / "source-sans-OFL.txt").is_file() and (out / "preview.png").is_file()
     assert 'content="https://factflow.blaym.io/preview.png"' in html and "map.style" not in (out / "app.js").read_text()
+
+
+def result_run(tmp_path, **changes):
+    import duckdb
+    run = run_folder(tmp_path, analysis={"analyses": [{"title": "Sales", "concept_id": "sales", "question": "How are sales?"}]},
+                     charts=[{"result_index": 0, "title": "A", "file": "chart_0_0.json"}],
+                     analysis_results=[{"title": "Sales", "result_id": "result_00", "rows": 12000,
+                                        "executed_sql": "SELECT * FROM x -- /home/someone/secret.sql"}], **changes)
+    with duckdb.connect(str(run / "modellm.duckdb")) as con:
+        con.execute("CREATE SCHEMA analysis")
+        con.execute("CREATE TABLE analysis.result_00 AS SELECT 'S' || range AS store_code, 40.5 + range AS latitude, "
+                    "'/home/someone/' || range AS store_name, range * 1000 AS customer_id, range * 12345 AS revenue, "
+                    "range = 0 AS flag FROM range(8)")
+    return run
+
+
+def test_result_rows_and_sql_are_on_the_page_with_paths_removed(tmp_path):
+    html = export(result_run(tmp_path), tmp_path / "out").read_text()
+    panel = html.split('id="panel-3"')[1].split("</section>")[0]
+    assert panel.count("<tr>") == 6 and "First 5 of 12,000 rows" in panel  # header and five rows
+    assert "S4" in panel and "S5" not in panel and "49,380" in panel and "<td>4000</td>" in panel
+    assert "[path]" in panel and "/home/someone" not in html and "SELECT * FROM x" in panel
+
+
+def test_the_analyst_card_takes_the_first_text_and_number_that_are_not_keys_or_coordinates(tmp_path):
+    html = export(result_run(tmp_path), tmp_path / "out").read_text()
+    card = html.split('id="tab-3"')[1].split("</button>")[0]
+    assert "<th>store name</th><th><span>revenue</span></th>" in card
+    assert "<td>[path]</td><td>0</td>" in card and "<td>49,380</td>" not in card and "<td>12,345</td>" in card
+    assert "… 11,997 more" in card and "store_code" not in card and "latitude" not in card
+
+
+def test_the_page_arrives_on_plotter_with_its_chart_slots_in_the_html(tmp_path):
+    import plotly.graph_objects as go
+    run = run_folder(tmp_path, analysis={"analyses": [{"title": "Sales", "concept_id": "sales"}]},
+                     charts=[{"result_index": 0, "title": "A", "file": "chart_0_0.json"}])
+    (run / "chart_0_0.json").write_text(go.Figure(go.Bar(x=["a"], y=[1])).to_json())
+    out = export(run, tmp_path / "out").parent
+    html = (out / "index.html").read_text()
+    assert 'id="tab-4" aria-controls="panel-4" aria-selected="true" tabindex="0"' in html
+    assert html.count('aria-selected="true"') == 1 and html.count('role="tab"') == 6
+    assert html.count('role="tabpanel"') == 6 and html.count(" hidden>") == 6  # five panels and the error notice
+    assert 'id="panel-4" aria-labelledby="tab-4" class="panel">' in html and 'data-src="chart-0-0.json"' in html
+    assert "scrollIntoView" not in (out / "app.js").read_text() and "Try it live" not in html
+
+
+def test_a_run_without_database_or_charts_still_exports(tmp_path):
+    html = export(run_folder(tmp_path), tmp_path / "out").read_text()
+    assert "No analysis sections are recorded" in html and "Draws 0 charts" in html and "Answers 0 questions" in html
+    assert "<b>0</b> results" in html
+
+
+def test_short_text_has_no_show_more_button_and_long_text_has_one(tmp_path):
+    short = export(run_folder(tmp_path), tmp_path / "out").read_text()
+    assert 'class="more-btn"' not in short.split('id="panel-0"')[0]
+    long = export(run_folder(tmp_path, request="a\n\nb\nc\nd\ne"), tmp_path / "out2").read_text()
+    head = long.split('id="panel-0"')[0]
+    assert head.count('class="more-btn" aria-expanded="false"') == 1 and "<pre class=\"plain clip short\">a\nb\nc\nd\ne" in head
+
+
+def test_the_card_drops_decimals_from_1000_up_but_the_tables_keep_two():
+    import pandas as pd
+    from src.ui.static_demo import _analyst_preview, _result_table
+    frame = pd.DataFrame({"store_name": ["Parramatta Central", "B", "C"], "revenue": [12345.678, 999.5, 1000.0]})
+    assert [r[1] for r in _analyst_preview(frame, 3)["rows"]] == ["12,346", "999.50", "1,000"]
+    assert [r[1] for r in _result_table(frame, 3)["rows"]] == ["12,345.68", "999.50", "1,000.00"]
+
+
+def test_hostile_text_in_result_rows_columns_sql_and_model_names_is_escaped(tmp_path):
+    import duckdb
+    run = run_folder(tmp_path, analysis={"analyses": [{"title": "Sales", "concept_id": "sales"}]},
+                     analysis_results=[{"title": "Sales", "result_id": "result_00", "rows": 2,
+                                        "executed_sql": f"SELECT 1 -- {SCRIPT}"}],
+                     plan={"summary": record()["plan"]["summary"],
+                           "target_model": {"facts": [{"name": f"fact_{SCRIPT}", "grain": SCRIPT}], "dimensions": [{"name": f"dim_{SCRIPT}", "grain": SCRIPT}]}})
+    with duckdb.connect(str(run / "modellm.duckdb")) as con:
+        con.execute("CREATE SCHEMA analysis")
+        con.execute(f"""CREATE TABLE analysis.result_00 AS SELECT '{SCRIPT}' AS "<b>name</b>{SCRIPT}", 5.5 AS total""")
+    html = export(run, tmp_path / "out").read_text()
+    assert SCRIPT not in html and html.count("<script") == 1 and "<b>name</b>" not in html
+    assert html.count("&lt;script&gt;") >= 4
+
+
+def test_the_analyst_card_skips_results_whose_rows_are_all_alike_and_falls_back_to_the_first(tmp_path):
+    import duckdb
+    def build(second, name):
+        (tmp_path / name).mkdir()
+        run = run_folder(tmp_path / name, analysis={"analyses": [
+            {"title": "A", "concept_id": "a", "question": "q"}, {"title": "B", "concept_id": "b", "question": "q"}]},
+            analysis_results=[{"title": "A", "result_id": "result_00", "rows": 3}, {"title": "B", "result_id": "result_01", "rows": 3}])
+        with duckdb.connect(str(run / "modellm.duckdb")) as con:
+            con.execute("CREATE SCHEMA analysis")
+            con.execute("CREATE TABLE analysis.result_00 AS SELECT 'same' AS name, 1 AS amount FROM range(3)")
+            con.execute(f"CREATE TABLE analysis.result_01 AS SELECT {second} FROM range(3)")
+        card = export(run, tmp_path / (name + "-out")).read_text().split('id="tab-3"')[1].split("</button>")[0]
+        return card
+    varied = build("'item' || range AS name, range * 5 AS amount", "a")
+    assert "<td>item2</td>" in varied and "<td>same</td>" not in varied
+    alike = build("'other' AS name, 2 AS amount", "b")
+    assert "<td>same</td>" in alike and "<td>other</td>" not in alike
+
+
+def test_a_chart_saved_without_a_height_is_drawn_at_450_px_and_saved_heights_stay(tmp_path):
+    js = (export_record(tmp_path) / "app.js").read_text()
+    assert "if (!layout.height) layout.height = 450;" in js
+
+
+def test_the_analyst_card_number_is_a_declared_measure_and_falls_back_to_names():
+    import pandas as pd
+    from src.ui.static_demo import _analyst_preview
+    frame = pd.DataFrame({"easting_m": [5e5, 5.1e5, 5.2e5], "sample_id": ["a", "b", "c"], "zone": ["N", "S", "E"],
+                          "concentration_ppm": [1.5, 2.5, 3.5]})
+    spec = {"measures": [{"field": "missing"}, {"field": "concentration_ppm"}], "dimensions": [{"field": "sample_id"}, {"field": "zone"}]}
+    assert _analyst_preview(frame, 3, spec)["headers"] == ("zone", "concentration ppm")
+    assert _analyst_preview(frame, 3, {"measures": [{"field": "nothing"}]})["headers"] == ("zone", "easting m")  # name-based rule
+    assert _analyst_preview(frame, 3, {"measures": "bad", "dimensions": [None]})["headers"] == ("zone", "easting m")

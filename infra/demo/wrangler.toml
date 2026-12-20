@@ -12,3 +12,8 @@ directory = "../../dist/demo"
 [[routes]]
 pattern = "factflow.blaym.io"
 custom_domain = true
+
+
+[[routes]]
+pattern = "modellm.blaym.io"
+custom_domain = true

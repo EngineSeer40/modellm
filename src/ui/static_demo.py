@@ -22,6 +22,7 @@ from plotly.offline import get_plotlyjs
 from src.data import preview
 from src.storage import DUCKDB_FILENAME
 from src.ui.model_diagram import model_diagram
+from src.ui.thumbnails import chart_thumbnail, model_thumbnail
 from src.ui.presentation import concise_numbers, format_chart
 from src.ui.progress import duration_label
 from src.ui.saved_run import load_saved_run
@@ -31,14 +32,15 @@ from src.ui.story import (agent_groups, agent_log, analysis_sections, data_test_
 ASSETS = Path(__file__).parent / "demo_assets"
 FILES = ("style.css", "app.js", "source-sans-OFL.txt")
 BINARY_FILES = ("source-sans.woff2", "preview.png")
-TABS = ("1 · Data", "2 · What the agent noticed", "3 · The model", "4 · Why it's built this way",
-        "5 · Analysis", "Inspect")
 TITLE = "FactFlow: a saved run"
-PITCH = ("Give it a few related files and a business question. Four AI agents design and test a data model, "
-         "answer with charts, and show every decision they made.")
+PITCH = "Multi-agent data modelling and visualisation. Using raw data, observing each step."
 GITHUB = "https://github.com/EngineSeer40/modellm/"
 BADGES = {"complete": ("green", " ✓"), "running": ("blue", ""), "pending": ("gray", ""), "failed": ("red", " ✗")}
 PREVIEW_ROWS = 20
+RESULT_ROWS = 5
+SHORT_LINES = 3
+_KEYLIKE = re.compile(r"(^|_)(id|ids|code|key|uuid|guid)($|_)", re.I)
+_COORDINATE = re.compile(r"(^|_)(lat|latitude|lon|lng|long|longitude)($|_)", re.I)
 _PATHS = re.compile(r"(?<!\w)(?:/home|/Users|/tmp|/var|/mnt|/data)/[^\s'\"`]*")
 
 
@@ -140,6 +142,93 @@ def _table_preview(database: Path, name: str, total) -> dict:
             "rows": [[_cell(v) for v in row] for row in frame.itertuples(index=False, name=None)]}
 
 
+def _plain_number(value, column="") -> str:
+    """Thousands separators; no separators in ids and codes."""
+    if isinstance(value, (bool, np.bool_)) or _KEYLIKE.search(str(column)):
+        return str(value)
+    if isinstance(value, (int, np.integer)):
+        return f"{value:,}"
+    return f"{value:,.2f}"
+
+
+def _result_cell(value, column) -> str:
+    if pd.api.types.is_scalar(value) and pd.isna(value):
+        return "—"
+    return _plain_number(value, column) if isinstance(value, (int, float, np.integer, np.floating)) else str(value)
+
+
+def _read_result(database: Path, record: dict) -> pd.DataFrame | None:
+    """First rows of an accepted analysis result (schema "analysis"), read-only; None if they cannot be read.
+    Records made before results were kept in the database, or without the keys, give None."""
+    result_id = record.get("result_id")
+    if not result_id or not database.exists():
+        return None
+    try:
+        return preview(database, "analysis", str(result_id), RESULT_ROWS).head(RESULT_ROWS)
+    except (OSError, ValueError, duckdb.Error):
+        return None
+
+
+def _result_table(frame: pd.DataFrame, total) -> dict:
+    total = total if isinstance(total, int) else len(frame)
+    return {"columns": [str(c) for c in frame.columns], "total": f"{total:,}", "shown": len(frame),
+            "rows": [[_result_cell(v, c) for v, c in zip(row, frame.columns)]
+                     for row in frame.itertuples(index=False, name=None)]}
+
+
+def _card_number(value, column) -> str:
+    """On the small card, 1,000 or more shows no decimals so that names get the room; tables keep two."""
+    if isinstance(value, (float, np.floating)) and not pd.isna(value) and abs(value) >= 1000 \
+            and not _KEYLIKE.search(str(column)):
+        return f"{value:,.0f}"
+    return _result_cell(value, column)
+
+
+def _analyst_preview(frame: pd.DataFrame, total, declared: dict | None = None) -> dict | None:
+    """Three rows as two columns, then how many more rows there are. The number is the analysis's first declared
+    measure that is in the result and numeric; the text is its first declared dimension that is text and not an
+    id, code or key. Where nothing declared fits, the first such column by name: not ids, codes, keys or
+    coordinates."""
+    def kind(column):
+        values = frame[column]
+        if pd.api.types.is_bool_dtype(values):
+            return None
+        if pd.api.types.is_numeric_dtype(values):
+            return "number" if not _KEYLIKE.search(str(column)) and not _COORDINATE.search(str(column)) else None
+        if pd.api.types.is_string_dtype(values):
+            return "text" if not _KEYLIKE.search(str(column)) else None
+        return None
+    def declared_fields(key):
+        items = (declared or {}).get(key) if isinstance(declared, dict) else None
+        return [i["field"] for i in items if isinstance(i, dict) and isinstance(i.get("field"), str)] \
+            if isinstance(items, list) else []
+    columns = set(map(str, frame.columns))
+    number = next((c for c in declared_fields("measures") if c in columns and not pd.api.types.is_bool_dtype(frame[c])
+                   and pd.api.types.is_numeric_dtype(frame[c])), None)
+    text = next((c for c in declared_fields("dimensions") if c in columns and kind(c) == "text"), None)
+    text = text or next((c for c in frame.columns if kind(c) == "text"), None)
+    number = number or next((c for c in frame.columns if kind(c) == "number"), None)
+    if text is None or number is None or frame.empty:
+        return None
+    total = total if isinstance(total, int) else len(frame)
+    return {"headers": (str(text).replace("_", " "), str(number).replace("_", " ")),
+            "rows": [("—" if pd.isna(a) else str(a), _card_number(b, number)) for a, b in
+                     frame[[text, number]].head(3).itertuples(index=False, name=None)],
+            "more": max(total - 3, 0)}
+
+
+def _varied(card: dict | None) -> bool:
+    return bool(card) and len(set(card["rows"])) >= 2
+
+
+def _count(number: int, one: str, many: str) -> str:
+    return one if number == 1 else many
+
+
+def _lines(text: str) -> str:
+    return "\n".join(line for line in text.splitlines() if line.strip())
+
+
 def _chart_json(run_dir: Path, name) -> str | None:
     """The chart as drawn by the app (`format_chart`), read only from inside the run folder."""
     try:
@@ -153,24 +242,38 @@ def _chart_json(run_dir: Path, name) -> str | None:
 
 def build_context(state: dict) -> dict:
     """Only the fields the page shows, taken one by one from the record. Text from the record is scrubbed once,
-    here; table previews and chart data come from the demo's own data and are added afterwards."""
+    here; table previews, result rows and chart data come from the demo's own data and are added afterwards."""
     cards = story_cards(state)
     events = state.get("events", [])
+    results = state.get("analysis_results") or []
     agents = []
     for group in agent_groups(state):
         colour, mark = BADGES[group["status"]]
+        log = log_text(agent_log(events, group["stages"])) or "Nothing logged yet."
         agents.append({
-            "number": group["number"], "name": group["name"], "description": group["description"],
-            "colour": colour, "mark": mark, "status": group["status"],
+            "number": group["number"], "name": group["name"], "colour": colour, "mark": mark,
             "detail": " · ".join(p for p in (group["model"], f"{group['seconds']:.0f} s"
                                              if group["status"] != "pending" else "") if p),
-            "log": log_text(agent_log(events, group["stages"])) or "Nothing logged yet.",
+            "log": log, "log_long": len(log.splitlines()) > SHORT_LINES,
         })
     trace = str(state.get("langfuse_trace_url") or "")
+    request = str(state.get("request", ""))
+    short_request = _lines(request)
+    run_metrics = metrics(state)
+    tests = data_test_line(state)
+    sections = []
+    for section in analysis_sections(state):
+        sections.append({"title": section["title"], "question": section["question"], "results": [
+            {"index": r["index"], "skipped": [a["title"] for a in r["skipped"]],
+             "charts": [{"title": c["title"], "show_title": c["show_title"], "file": c["file"]} for c in r["charts"]],
+             "calculation": [(k.replace("_", " ").capitalize(), concise_numbers(v)) for k, v in r["calculation"].items()],
+             "sql": (results[r["index"]].get("executed_sql") if r["index"] < len(results) else None) or ""}
+            for r in section["results"]]})
+    noticed = [len(cards["noticed"]), len(cards["assumed"]), len(cards["unsettled"])]
     context = scrub({
-        "title": TITLE, "pitch": PITCH, "github": GITHUB, "date": _run_date(state), "tabs": TABS,
-        "question": cards["question"] or "A saved run", "request": state.get("request", ""),
-        "metrics": [(label, value or "Unavailable") for label, value in metrics(state).items()],
+        "title": TITLE, "pitch": PITCH, "github": GITHUB, "date": _run_date(state),
+        "question": cards["question"] or "A saved run", "request": request, "short_request": short_request,
+        "request_long": len(short_request.splitlines()) > SHORT_LINES,
         "agents": agents,
         "files": [{"name": f["name"], "rows": f"{f['rows']:,}" if f["rows"] is not None else None,
                    "total": f["rows"], "columns": f["column_count"],
@@ -178,24 +281,29 @@ def build_context(state: dict) -> dict:
                                 "Yes" if c["Unique"] else "No") for c in f["profile"]]} for f in source_files(state)],
         "noticed": [("Noticed", cards["noticed"], None), ("Assumed", cards["assumed"], None),
                     ("Couldn't settle", cards["unsettled"], "open")],
+        "tally": [(noticed[0], _count(noticed[0], "thing noticed", "things noticed")),
+                  (noticed[1], _count(noticed[1], "assumption made", "assumptions made")),
+                  (noticed[2], _count(noticed[2], "question left open", "questions left open"))],
         "has_model": bool(target_model(state).get("facts") or target_model(state).get("dimensions")),
         "model_rows": model_rows(state),
-        "facts": fact_notes(state), "test_line": data_test_line(state),
+        "facts": fact_notes(state), "test_line": tests,
+        "built": f"Builds it: {len(state.get('model_names', []))} tables"
+                 + (f", {tests['passed']} / {tests['total']} tests" if tests else ""),
         "dbt_explanation": state.get("dbt_explanation") or "",
-        "sections": [{"title": s["title"], "question": s["question"],
-                      "results": [{"skipped": [a["title"] for a in r["skipped"]],
-                                   "charts": [{"title": c["title"], "show_title": c["show_title"], "file": c["file"]}
-                                              for c in r["charts"]],
-                                   "calculation": [(k.replace("_", " ").capitalize(), concise_numbers(v))
-                                                   for k, v in r["calculation"].items()]} for r in s["results"]]}
-                     for s in analysis_sections(state)],
+        "sections": sections,
+        "questions": f"Answers {sum(len(s['results']) for s in sections)} "
+                     + _count(sum(len(s["results"]) for s in sections), "question", "questions") + " in SQL",
+        "run_time": run_metrics["Run time"], "run_cost": run_metrics["Model cost"],
         "trace_url": trace if trace.startswith("https://") else None,
         "usage": _usage(state),
     })
     run_dir = Path(state["run_dir"])
+    database = run_dir / DUCKDB_FILENAME
     for f in context["files"]:
-        f["preview"] = _table_preview(run_dir / DUCKDB_FILENAME, f["name"], f["total"])
-    context["chart_files"] = {}
+        f["preview"] = _table_preview(database, f["name"], f["total"])
+        f["more"] = len(f["preview"].get("rows", [])) > 2 or bool(f["profile"])
+    context["chart_files"], context["plots"], context["analyst_card"] = {}, [], None
+    first_readable = None  # the card shows the first result whose rows differ; failing that, the first readable one
     for number, section in enumerate(context["sections"]):
         charts = [chart for result in section["results"] for chart in result["charts"]]
         for position, chart in enumerate(charts):
@@ -204,7 +312,25 @@ def build_context(state: dict) -> dict:
             if data is not None:
                 chart["src"] = f"chart-{number}-{position}.json"
                 context["chart_files"][chart["src"]] = data
+                context["plots"].append(Markup(chart_thumbnail(json.loads(data))))
+        for result in section["results"]:
+            record = results[result["index"]] if result["index"] < len(results) else {}
+            frame = _read_result(database, record)
+            result["table"] = scrub(_result_table(frame, record.get("rows"))) if frame is not None else None
+            if frame is not None and not _varied(context["analyst_card"]):
+                analyses = (state.get("analysis") or {}).get("analyses") or []
+                spec = analyses[result["index"]] if result["index"] < len(analyses) else None
+                card = scrub(_analyst_preview(frame, record.get("rows"), spec))
+                first_readable = first_readable or card
+                if _varied(card):
+                    context["analyst_card"] = card
+    if not _varied(context["analyst_card"]):
+        context["analyst_card"] = first_readable
+    context["plots_more"] = max(len(context["plots"]) - 3, 0)
+    context["plots"] = context["plots"][:3]
+    context["charts_drawn"] = len(context["chart_files"])
     target, schemas = target_model(state), state.get("model_schemas", {})
+    context["model_svg"] = Markup(model_thumbnail(scrub(target)))
     context["diagrams"] = {mode: scrub(model_diagram(target, schemas, dark=mode == "dark")) for mode in ("dark", "light")} \
         if context["has_model"] else {}
     return context
@@ -259,6 +385,7 @@ def main(argv: list[str] | None = None) -> int:
     print(page)
     print("The page shows the first rows of these source files, so check that they may be public: "
           + (", ".join(shown) or "none"))
+    print("It also shows the first 5 rows of each analysis result, and the SQL that produced them.")
     return 0
 
 
