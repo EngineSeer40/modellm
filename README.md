@@ -13,7 +13,7 @@ The app shows what each agent did, what it assumed and what it couldn't settle, 
 
 ## Built with
 
-Python, Streamlit, Strands Agents, Amazon Bedrock (Claude), dbt, DuckDB, Plotly and Langfuse. It runs on AWS ECS Fargate behind a Cloudflare tunnel, deployed with CloudFormation and GitHub Actions.
+Python, Streamlit, Strands Agents, Amazon Bedrock (Claude), dbt, DuckDB, Plotly and Langfuse. The public demo at [factflow.blaym.io](https://factflow.blaym.io) is a saved run, served as static files by Cloudflare. The repository also holds the CloudFormation templates and GitHub Actions workflow for running the app on AWS ECS Fargate.
 
 ## Run it locally
 
