@@ -2,6 +2,7 @@
 
 import atexit
 import json
+import logging
 import os
 import signal
 import shutil
@@ -20,6 +21,8 @@ from .run import RunJob, RunRecord, RunState
 from .storage import artifact_bytes, cleanup_run_workspaces
 from .usage import estimate_usage_cost, summarize_usage
 from .workspace import RunWorkspace, atomic_json, validate_submission
+
+logger = logging.getLogger(__name__)
 
 
 class RunBudgetExceededError(RuntimeError):
@@ -65,7 +68,9 @@ class RunBudget:
         self.cost += cost
 
     def hooks(self, model, region, *, allow_unknown_usage=False):
+        from botocore.exceptions import ClientError, EventStreamError
         from strands.hooks.events import BeforeModelCallEvent, AfterModelCallEvent
+        from strands.types.exceptions import ModelThrottledException
         budget = self
 
         class BudgetHooks:
@@ -83,8 +88,16 @@ class RunBudget:
                 if event.stop_response:
                     budget.record_response(event.stop_response.message, model, region)
                 elif event.exception and self.pending:
-                    # A transport failure may already have incurred unreported usage.
-                    budget.usage_unknown = True
+                    refused = False
+                    if isinstance(event.exception, ModelThrottledException):
+                        cause = event.exception.__cause__
+                        # A stream cut off part-way (EventStreamError) may already have been billed.
+                        refused = isinstance(cause, ClientError) and not isinstance(cause, EventStreamError)
+                        logger.warning("Model call throttled; refused before it started: %s",
+                                       "yes" if refused else "not confirmed")
+                    if not refused:
+                        # A transport failure may already have incurred unreported usage.
+                        budget.usage_unknown = True
                 self.pending = False
         return BudgetHooks()
 

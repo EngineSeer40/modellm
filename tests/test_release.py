@@ -12,7 +12,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from botocore.exceptions import ClientError, EventStreamError
 from strands import Agent
+from strands.types.exceptions import ModelThrottledException
 
 from src.config import DEFAULT_MODEL, ReleaseSettings, use_settings
 from src.core.contracts import DbtFile, DimensionalPlan, PlottingPlan
@@ -156,6 +158,69 @@ def test_sdk_internal_cycles_share_one_budget():
         asyncio.run(consume())
     assert len(model.requests) == 1 and budget.calls == 1
     assert budget.cost > 0 and not budget.usage_unknown
+
+
+class FailingModel(LocalModel):
+    """Fails the first call as the provider would, then answers."""
+
+    def __init__(self, error, *, started=False):
+        super().__init__([("PlottingPlan", {"function":"bar", "columns":{}, "filters":[], "options":{}})])
+        self.error, self.started = error, started
+        self.attempts = 0
+
+    async def stream(self, *args, **kwargs):
+        self.attempts += 1
+        if self.attempts == 1:
+            if self.started:
+                yield {"messageStart": {"role": "assistant"}}
+            raise self.error
+        async for event in super().stream(*args, **kwargs):
+            yield event
+
+
+def throttled(cause_type):
+    error = ModelThrottledException("Too many requests")
+    error.__cause__ = cause_type({"Error": {"Code": "ThrottlingException", "Message": "Too many requests"}},
+                                 "ConverseStream")
+    return error
+
+
+def run_with_budget(model, monkeypatch):
+    async def no_wait(delay):
+        pass
+    monkeypatch.setattr("strands.event_loop._retry.asyncio", SimpleNamespace(sleep=no_wait))
+    budget = RunBudget(ReleaseSettings(max_cost_usd=3))
+    agent = Agent(model=model, callback_handler=None, hooks=[budget.hooks(DEFAULT_MODEL, "ap-southeast-2")])
+    async def consume():
+        async for _ in agent.stream_async("plot", structured_output_model=PlottingPlan):
+            pass
+    return budget, lambda: asyncio.run(consume())
+
+
+def test_refused_call_is_retried_with_usage_still_known(monkeypatch, caplog):
+    model = FailingModel(throttled(ClientError))
+    budget, run = run_with_budget(model, monkeypatch)
+    run()
+    assert model.attempts == 2 and budget.calls == 2
+    assert budget.cost > 0 and not budget.usage_unknown
+    assert "refused before it started: yes" in caplog.text
+
+
+def test_call_cut_off_part_way_stops_the_run(monkeypatch, caplog):
+    model = FailingModel(throttled(EventStreamError), started=True)
+    budget, run = run_with_budget(model, monkeypatch)
+    with pytest.raises(Exception, match="usage or pricing"):
+        run()
+    assert model.attempts == 1 and budget.calls == 1 and budget.usage_unknown
+    assert "refused before it started: not confirmed" in caplog.text
+
+
+def test_connection_error_still_marks_usage_unknown(monkeypatch):
+    model = FailingModel(ConnectionError("connection reset"))
+    budget, run = run_with_budget(model, monkeypatch)
+    with pytest.raises(Exception, match="connection reset"):
+        run()
+    assert model.attempts == 1 and budget.calls == 1 and budget.usage_unknown
 
 
 def test_missing_usage_and_cache_pricing_cannot_count_as_free():
