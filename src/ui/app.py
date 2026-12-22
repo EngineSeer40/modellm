@@ -17,7 +17,7 @@ from src.config import ReleaseSettings
 from src.execution import RunManager
 from src.run import RunState
 
-from .run_page import VIEW_ATTRIBUTE, cached_page_data, mount, palette
+from .run_page import VIEW_ATTRIBUTE, cached_page_data, mount, palette, scale
 from .saved_run import load_saved_run
 from .views import render_inspect
 
@@ -38,18 +38,18 @@ FORM_STYLES = """
 /* The expander is "Failure diagnostics", after a run that could not start. */
 .st-key-ff_form [data-testid="stExpander"] summary { padding: 1rem; background: none; border: 0; }
 .st-key-ff_form [data-testid="stExpander"] details[open] > summary { padding-bottom: 0.2rem; }
-.st-key-ff_form [data-testid="stExpander"] summary p { font-size: 1.5rem; font-weight: 700; line-height: 1.3; }
+.st-key-ff_form [data-testid="stExpander"] summary p { font-size: var(--head); font-weight: 700; line-height: var(--line-head); }
 .st-key-ff_form [data-testid="stExpander"] summary:hover p { color: var(--accent); }
 .st-key-ff_form [data-testid="stExpanderDetails"] { padding: 0 1rem 1rem; }
 .st-key-ff_form [data-testid="stExpanderDetails"] > [data-testid="stVerticalBlock"] { gap: 0; }
 .st-key-ff_form h2.ff-heading {
-  font: 700 1.5rem/1.3 "Source Sans", sans-serif; margin: 0 0 0.2rem; padding: 0; color: var(--text);
+  font: 700 var(--head)/var(--line-head) "Source Sans", sans-serif; margin: 0 0 0.2rem; padding: 0; color: var(--text);
 }
 /* Two columns in one grid row: the three buttons take exactly the height of the question box. */
 .st-key-ff_grid { display: grid; grid-template-columns: clamp(6rem, 9%, 7.5rem) minmax(0, 1fr); column-gap: 0.75rem; }
 .st-key-ff_grid > div { display: flex; flex-direction: column; min-width: 0; width: 100%; align-self: stretch !important; }
 .st-key-ff_data, .st-key-ff_ask { flex: 1; width: 100%; }
-.st-key-ff_form .ff-label { font-size: 1rem; font-weight: 600; line-height: 1.5; padding: 0.35rem 0; }
+.st-key-ff_form .ff-label { font-size: var(--body); font-weight: 600; line-height: var(--line); padding: 0.35rem 0; }
 .st-key-ff_data > div:has(> .st-key-ff_sources) { flex: 1; display: flex; flex-direction: column; }
 .st-key-ff_sources { flex: 1; display: grid !important; grid-template-rows: repeat(3, minmax(0, 1fr)); gap: 0.5rem; }
 .st-key-ff_sources > div, .st-key-ff_sources .stButton, .st-key-ff_sources .stButton > div,
@@ -68,7 +68,7 @@ FORM_STYLES = """
   border: 1px solid color-mix(in srgb, var(--hue) 50%, transparent);
 }
 .st-key-ff_sources button p, .st-key-ff_sources [data-testid="stFileUploaderDropzone"] button::after {
-  font-size: 0.9rem; font-weight: 600; line-height: 1.3; text-align: center; white-space: normal;
+  font-size: var(--small); font-weight: 600; line-height: var(--line-tight); text-align: center; white-space: normal;
 }
 .st-key-ff_sources [data-testid="stFileUploaderDropzone"] button { --hue: var(--green); --tint: var(--green-bg); font-size: 0; }
 .st-key-ff_sources [data-testid="stFileUploaderDropzone"] button > * { display: none; }
@@ -81,7 +81,7 @@ FORM_STYLES = """
 /* The chosen demo: a full-strength ring and a tick in the corner, neither of which moves the label. */
 .st-key-ff_sources [class*="_demo_chosen"] button { border-color: var(--hue); box-shadow: 0 0 0 1px var(--hue); }
 .st-key-ff_sources [class*="_demo_chosen"] button::after {
-  content: "✓"; position: absolute; top: 0.3rem; right: 0.45rem; font: 400 0.83rem/1 "Source Sans", sans-serif;
+  content: "✓"; position: absolute; top: 0.3rem; right: 0.45rem; font: 400 var(--small)/1 "Source Sans", sans-serif;
 }
 /* The question box. */
 .st-key-ff_ask [data-testid="stTextAreaRootElement"] {
@@ -89,18 +89,19 @@ FORM_STYLES = """
 }
 .st-key-ff_ask [data-testid="stTextAreaRootElement"]:focus-within { border-color: var(--link); }
 .st-key-ff_ask textarea {
-  font: 1.2rem/1.5 "Source Sans", sans-serif !important; color: var(--text); padding: 0.6rem 0.75rem !important;
+  font: var(--body)/var(--line) "Source Sans", sans-serif !important; color: var(--text); padding: 0.6rem 0.75rem !important;
   background: transparent;
 }
 .st-key-ff_ask textarea::placeholder { color: var(--muted); }
 /* Start under the question box, in the type of the demo's primary button; the limits beside it. */
-.st-key-ff_start button p { font-size: 1rem; font-weight: 400; line-height: 1.5; }
+.st-key-ff_start button p { font-size: var(--body); font-weight: 400; line-height: var(--line); }
 .st-key-ff_start { margin-top: 0.75rem; padding-left: calc(clamp(6rem, 9%, 7.5rem) + 0.75rem); column-gap: 1rem; row-gap: 0.5rem; }
 .st-key-ff_start > div { width: auto !important; flex: 0 0 auto; }
 .st-key-ff_start > div:has(.ff-limits) { flex: 1 1 18rem; min-width: 0; }
-.st-key-ff_form .ff-limits { margin: 0; font-size: 0.85rem; line-height: 1.4; color: var(--muted); }
+.st-key-ff_form .ff-limits { margin: 0; font-size: var(--small); line-height: var(--line); color: var(--muted); }
 .st-key-ff_form .ff-notice.ff-too-big:empty { display: none; }
-.st-key-ff_form .ff-notice { margin-top: 0.75rem; border-radius: 0.5rem; padding: 0.75rem 1rem; background: var(--red-bg); }
+.st-key-ff_form .ff-notice { margin-top: 0.75rem; border-radius: 0.5rem; padding: 0.75rem 1rem; background: var(--red-bg);
+  font-size: var(--body); line-height: var(--line); }
 @media (max-width: 700px) {
   .st-key-ff_grid { grid-template-columns: minmax(0, 1fr); }
   .st-key-ff_sources { flex: none; grid-template-rows: 3.5rem; grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -313,7 +314,7 @@ def _form_body(manager):
                 "What would you like to understand?",
                 value=None,
                 key="run_request",
-                height=344,
+                height=320,
                 placeholder="Describe the question, the comparisons you need and any business rules to apply.",
                 label_visibility="collapsed",
             )
@@ -394,9 +395,28 @@ def render_app(*, saved_run=None):
           .st-key-ff_inspect {
             padding-bottom: 1rem;
           }
-          /* Inline code in the app's own part, at the size of the page's small text. */
-          .st-key-ff_inspect code {
-            font-size: 0.87rem;
+          /* Streamlit's own elements in the app's part of Inspect, on the page's text scale. Its canvas tables draw
+             14 px, which only the theme's base size would change. */
+          .st-key-ff_inspect code, .st-key-ff_inspect pre, .st-key-ff_inspect [data-testid="stCaptionContainer"],
+          .st-key-ff_inspect [data-testid="stCaptionContainer"] p, .st-key-ff_inspect [data-testid="stMetricLabel"] p,
+          .st-key-ff_inspect [data-testid="stTable"] table, .st-key-ff_inspect [data-testid="stTable"] p {
+            font-size: var(--small) !important;
+          }
+          .st-key-ff_inspect [data-baseweb="select"], .st-key-ff_inspect [data-baseweb="select"] input,
+          [data-testid="stHeader"] button[data-testid="stBaseButton-header"] {
+            font-size: var(--small) !important;
+          }
+          .st-key-ff_inspect summary p {
+            font-size: var(--body) !important;
+          }
+          .st-key-ff_inspect [data-testid="stMetricValue"] {
+            font-size: var(--number);
+          }
+          .st-key-ff_inspect h2 {
+            font-size: var(--head) !important;
+          }
+          .st-key-ff_inspect h3 {
+            font-size: var(--sub) !important;
           }
           /* Streamlit's header lies over the page's own: only its menu takes the pointer. */
           [data-testid="stHeader"] {
@@ -414,11 +434,10 @@ def render_app(*, saved_run=None):
           }
           /* Section headings and the tagline (st.header), sized independently. */
           [data-testid="stHeading"] h2 {
-            font-size: 1.5rem !important;
+            font-size: var(--head) !important;
           }
           [data-testid="stCaptionContainer"],
           [data-testid="stCaptionContainer"] p {
-            font-size: 1rem !important;
             color: light-dark(#4b5563, #dedede) !important;
           }
 
@@ -437,7 +456,7 @@ def render_app(*, saved_run=None):
         _collect_run()
     busy = "_run_job" in st.session_state
     state = st.session_state.get("result")
-    st.html(styles.replace("VIEW", VIEW_ATTRIBUTE) + f"<style>{palette('.st-key-ff_form')}{FORM_STYLES}</style>")
+    st.html(styles.replace("VIEW", VIEW_ATTRIBUTE) + f"<style>{scale()}{palette('.st-key-ff_form')}{FORM_STYLES}</style>")
 
     # Every run of the script emits these four in this order, so that each keeps its place and stays mounted.
     every = 0.5 if busy else None

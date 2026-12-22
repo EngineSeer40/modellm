@@ -129,11 +129,27 @@ function factflow(root, options) {
     return value;
   }
 
+  // A size of the style sheet's text scale, in pixels.
+  function textSize(name) { return parseFloat(getComputedStyle(container).getPropertyValue(name)) * 16; }
+
+  // Sizes a figure sets itself are put on the page's scale: body for the titles of the chart and its axes, else small.
+  function resize(node, path) {
+    Object.keys(node).forEach(function (key) {
+      const value = node[key], at = path + "." + key;
+      if (key === "template" || !value || typeof value !== "object") return;
+      if (/font$/.test(key) && value.size !== undefined) {
+        value.size = textSize(/(^|axis\d*\.|layout\.)title\.font$/.test(at) ? "--body" : "--small");
+      } else if (!Array.isArray(value) || typeof value[0] === "object") resize(value, at);
+    });
+  }
+
   // Only what the theme and the page need: transparent background, the page's text and grid colours.
   function themed(layout) {
     const update = {"paper_bgcolor": "rgba(0,0,0,0)", "plot_bgcolor": "rgba(0,0,0,0)", "font.color": colour("--text"),
-      "font.size": 14, "legend.font.size": 14};
+      "font.size": textSize("--small"), "legend.font.size": textSize("--small"),
+      "legend.title.font.size": textSize("--small"), "title.font.size": textSize("--body")};
     Object.keys(layout).filter(function (key) { return /^[xy]axis\d*$/.test(key); }).forEach(function (key) {
+      update[key + ".title.font.size"] = textSize("--body");
       ["gridcolor", "zerolinecolor", "linecolor"].forEach(function (part) { update[key + "." + part] = colour("--border"); });
     });
     return update;
@@ -169,6 +185,8 @@ function factflow(root, options) {
       library = Plotly;
       return page.options.read(slot.dataset.src).then(function (text) {
         const figure = JSON.parse(text);
+        resize(figure.data, "data");
+        resize(figure.layout || {}, "layout");
         const layout = Object.assign({}, figure.layout, {autosize: true});
         delete layout.width;  // the saved width is fixed; the page decides
         if (!layout.height) layout.height = 450;  // without one the chart takes its box's height

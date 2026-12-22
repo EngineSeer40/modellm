@@ -85,6 +85,12 @@ def palette(selector: str) -> str:
     return f"{selector} {{ {values}}}\n"
 
 
+def scale() -> str:
+    """The style sheet's text scale, for the app's own elements, which are outside the components."""
+    css = (ASSETS / "style.css").read_text(encoding="utf-8")
+    return ":root {" + re.search(r":root, :host \{(\s*--small.*?)\}", css, re.S)[1] + "}\n"
+
+
 def _css(name: str) -> str:
     # The app already loads this font under the same name.
     css = re.sub(r"@font-face \{[^}]*\}", "", (ASSETS / "style.css").read_text(encoding="utf-8"))
