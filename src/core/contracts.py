@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-CONTRACT_VERSION = 5
+CONTRACT_VERSION = 6
 
 
 class Contract(BaseModel):
@@ -191,9 +191,9 @@ class FactPlan(Contract):
 
 class SummaryCard(Contract):
     headline: str = Field(
-        description="One short point in plain English, 10 words at most, with no jargon or column names. Use the real figure where it helps. Leave the reason to the detail. For example, for a library: 310 of 4,000 loans have no member recorded"
+        description="One short point in plain English, 10 words at most, with no jargon or column names. Use a real figure where it helps, but only one that appears in the supplied profiles or candidate relationships; never estimate or calculate one. Leave the reason to the detail. For example, for a library: 310 of 4,000 loans have no member recorded"
     )
-    detail: str = Field(description="The plain explanation behind the headline, in one or two short sentences. Say only what the data shows. When a value is missing, say that it is missing and what that limits, never why it is missing or what kind of customer or sale it might be")
+    detail: str = Field(description="The plain explanation behind the headline, in one or two short sentences. Say only what the data shows. The same rule applies to figures here. When a value is missing, say that it is missing and what that limits, never why it is missing or what kind of customer or sale it might be")
 
 
 class FactNote(Contract):
@@ -256,12 +256,16 @@ class DimensionalPlan(Contract):
         return self
 
 
+FIELD_ROLE_DESCRIPTION = "essential: the reader must be able to see this field to answer the question. supporting: it explains or qualifies what is essential, such as an identifier, a denominator or a sample count. Mark only what the question needs as essential."
+
+
 class AnalysisDimension(Contract):
     field: str
     semantic_type: Literal[
         "temporal", "categorical", "ordinal", "geographic", "identifier", "other"
-    ]
+    ] = Field(description="temporal: a date or time. categorical: names or groups with no order. ordinal: groups with a natural order. geographic: a place or a position on the ground, in any coordinate system; the description must say which system and unit. identifier: names one record. other: anything else, including a continuous numeric position or distance.")
     description: str = Field(description="Meaning of this returned column, including known units, coordinate reference system, bin boundaries or time grain where relevant. Define the data; leave visual channel decisions to Plotting.")
+    role: Literal["essential", "supporting"] | None = Field(default=None, description=FIELD_ROLE_DESCRIPTION)
 
 
 class RatioComponents(Contract):
@@ -282,9 +286,10 @@ class AnalysisMeasure(Contract):
         "numeric",
         "other",
     ]
-    description: str = Field(description="Quantity represented by this returned column, its known unit and calculation basis, such as a total, average, count or rate. Define the quantity rather than a visual channel; visualisation_goal distinguishes essential comparisons from supporting context.")
+    description: str = Field(description="Quantity represented by this returned column, its known unit and calculation basis, such as a total, average, count or rate. Define the quantity rather than a visual channel; role marks whether it is essential or supporting.")
     additivity: Literal["additive", "semi_additive", "non_additive"]
     components: RatioComponents | None = None
+    role: Literal["essential", "supporting"] | None = Field(default=None, description=FIELD_ROLE_DESCRIPTION)
 
 
 class SharedQualification(Contract):
@@ -293,7 +298,8 @@ class SharedQualification(Contract):
         description="Run-local qualification ID referenced by qualified queries",
     )
     sql: str = Field(min_length=1, description="SELECT over validated main models; may join them and must project every field required by its qualified views, including segmentation dimensions")
-    grain: str = Field(description="What one row of the base qualifying population represents")
+    row_key: list[str] | None = Field(default=None, description="Returned columns whose values together identify one row, read from the SQL as written. Empty list if no combination does.")
+    grain: str = Field(description="What one row of the base qualifying population represents. Must agree with row_key.")
     population_definition: str = Field(description="Base population interpretation; a view may select a subset and declares its own output population")
 
 
@@ -331,7 +337,8 @@ class AnalysisSpec(Contract):
         description="Exact result column whose values identify alternate views. Each distinct value, including a null-valued group, creates a separate figure from matching rows. Selects rows, not measure columns or individual readings. Leave variant_field null to render the result once.",
     )
     rationale: str = Field(description="Why the SQL method, preparation and chosen observation grain answer the question, with evidence for methodological choices and limitations. Explain the analysis rather than prescribing visual channels, asserting outcomes or inventing renderer restrictions.")
-    grain: str = Field(description="What one result row represents")
+    row_key: list[str] | None = Field(default=None, description="Returned columns whose values together identify one row, read from the SQL as written. Empty list if no combination does.")
+    grain: str = Field(description="What one result row represents. Must agree with row_key.")
     dimensions: list[AnalysisDimension]
     measures: list[AnalysisMeasure]
     visualisation_goal: str = Field(

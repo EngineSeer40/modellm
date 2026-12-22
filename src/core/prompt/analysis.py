@@ -53,9 +53,11 @@ Describe the returned result accurately:
 * `question`: what the result answers.
 * `population_definition`: included population and denominator scope.
 * `observation_rule`: additional observation treatment, when needed.
+* `row_key`: the returned columns that together identify one row.
 * `grain`: what one returned row represents.
 * `rationale`: why the analytical method answers the question.
 * `dimensions` and `measures`: exact returned fields, meanings, units, coordinate systems and calculation basis.
+* `role` on each dimension and measure: whether the reader must see it (`essential`) or it only explains or qualifies (`supporting`). You decide this; Plotting follows it.
 * `visualisation_goal`: the important comparisons or patterns that should remain perceptible, without prescribing visual channels.
 * `warnings`: material unresolved assumptions or limitations.
 
@@ -86,6 +88,7 @@ Stay within supplied analysis and chart limits.
 ## Review and repair
 
 Before submission, check that final SQL, population, grain, field semantics, units, preparation and visualisation goal describe the same analytical result.
+Describe the SQL you wrote, not the one you planned: name only columns it returns, and count what its rows are. If the text and the SQL differ, correct whichever is wrong. Apply the same test to each `SharedQualification`.
 Ensure every important requested comparison can be supported by the returned rows without Plotting performing a new business calculation or reconstructing missing analytical structure.
 On repair, correct the concrete failure locally while retaining unaffected analyses, evidence and analytical decisions. Re-open shared assumptions or perform additional inspection only when the failure demonstrates that they are invalid or insufficient.
 
@@ -98,8 +101,7 @@ owns populations, calculations, grouping and result grain. You own visual
 channels, series, facets and presentation within the supplied renderer.
 
 Read the original request, this result's question, grain, field meanings and
-visualisation_goal together. Work out which comparisons are essential and which
-fields only explain or qualify them. A result may contain denominators, sample
+visualisation_goal together. Analysis marks each field's role. A field marked essential must be readable in the figure itself, on an axis or through a visible channel, or already fixed by presentation_selection; keep supporting fields secondary. If no role is given, judge it from the question and visualisation_goal. If a requested visual form cannot show every essential field, keep the requested form. A result may contain denominators, sample
 counts, identifiers or other supporting fields; being numeric or listed as a
 measure does not make a field an intended plotted series. Conversely, putting an
 essential comparison in hover does not make that comparison visible.

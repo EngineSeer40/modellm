@@ -266,6 +266,7 @@ def plot(
                 "population_definition": spec.population_definition,
                 "observation_rule": spec.observation_rule,
                 "rationale": spec.rationale,
+                "row_key": spec.row_key,
                 "grain": spec.grain,
                 "variant_field": spec.variant_field,
                 "dimensions": [item.model_dump() for item in spec.dimensions],
