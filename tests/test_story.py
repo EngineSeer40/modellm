@@ -1,4 +1,6 @@
-from src.ui.progress import STAGE_PHASE
+import pytest
+
+from src.ui.progress import STAGE_PHASE, failure_message
 from src.ui.story import (AGENTS, agent_groups, agent_log, analysis_sections, data_test_line, fact_notes, log_text,
                           metrics, model_label, model_rows, story_cards)
 
@@ -170,6 +172,43 @@ def test_analysis_sections_group_charts_and_skips():
     assert [(c["file"], c["show_title"]) for c in first["charts"]] == [("a.json", False), ("b.json", True)]
     assert first["calculation"] == {"grain": "week"}
     assert len(first["skipped"]) == 1
-    assert analysis_sections({**state, "charts": []}) == []  # results with no charts are omitted
+    assert analysis_sections({**state, "charts": [], "plot_attempts": []}) == []  # nothing drawn or skipped: omitted
     old = analysis_sections({"analysis": {"analyses": analyses[:1]}})
     assert old[0]["results"][0]["charts"][0]["file"] == "chart_0.json"
+
+
+@pytest.mark.parametrize("stage, stopped", [("profiling data", "Modeller"), ("dbt compile/build/test", "dbt engineer"),
+                                            ("analysis acceptance", "Analyst"),
+                                            ("visualisation generation", "Plotter")])
+def test_a_failed_run_blames_the_agent_that_was_at_work(stage, stopped):
+    order = ["profiling data", "dbt compile/build/test", "analysis acceptance", "visualisation generation"]
+    reached = [ev(s, "start", second=n) for n, s in enumerate(order[:order.index(stage) + 1])]
+    state = {"status": "failed", "events": [*reached, ev("dashboard completion", "failure", "boom", 30),
+                                            ev("experiment tracking", "failure", "x", 31)]}
+    groups = agent_groups(state)
+    at = order.index(stage)
+    assert [g["state"] for g in groups] == ["done"] * at + ["failed"] + ["waiting"] * (3 - at)
+    assert groups[at]["name"] == stopped
+    assert failure_message(state) == failure_message({"events": reached})
+
+
+def test_each_agent_has_its_own_failure_message_and_none_is_blamed_without_events():
+    stages = [agent["stages"][0] for agent in AGENTS]
+    messages = {failure_message({"status": "failed", "events": [ev(s, "start"), ev("dashboard completion", "failure")]})
+                for s in stages}
+    unstarted = {"status": "failed", "events": [ev("dashboard completion", "failure")]}
+    assert len(messages) == 4 and failure_message(unstarted) not in messages
+    assert {g["state"] for g in agent_groups(unstarted)} == {"waiting"}
+
+
+def test_a_result_whose_charts_were_all_skipped_keeps_its_section():
+    state = {"status": "complete", "analysis": {"analyses": [{"title": "Sales", "concept_id": "c"}]}, "charts": [],
+             "plot_attempts": [{"result_index": 0, "status": "skipped", "title": "Sales", "error": "e"}]}
+    [section] = analysis_sections(state)
+    assert section["results"][0]["charts"] == [] and len(section["results"][0]["skipped"]) == 1
+
+
+def test_a_join_recorded_before_key_pairs_is_shown_by_its_fact_field():
+    link = {"dimension_model": "dim_date", "fact_output_field": "date_key", "dimension_key_field": "date_key"}
+    state = {"plan": {"target_model": {"facts": [{"name": "fct_sales", "dimension_links": [link]}]}}}
+    assert fact_notes(state)[0]["joins"] == [{"Joins to": "dim_date", "On": "date_key"}]

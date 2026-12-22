@@ -34,6 +34,7 @@ TOOL_WORDS = {
 }
 LOG_KINDS = {"start", "done", "model_text", "tool_call", "contract_check", "result", "failure", "repair",
              "model_call", "artifact"}
+CARD_STATES = {"pending": "waiting", "running": "working", "complete": "done", "failed": "failed"}
 MARKS = {"failure": "✗", "repair": "↻", "done": "✓", "contract_check": "✓", "result": "✓"}
 NARRATION_CHARS = 140
 
@@ -59,29 +60,43 @@ def _time(event: dict) -> datetime | None:
         return None
 
 
+def accepted_work(state: dict) -> tuple[bool, bool, bool, bool]:
+    """Per agent, whether its accepted work is in the record. Keys that also hold rejected or part-filled work
+    (`dbt_results`, `analysis_results`, `charts`) do not count."""
+    done = {e.get("stage") for e in state.get("events", []) if e.get("kind") == "done"}
+    return ("plan" in state, "model_names" in state, "analysis acceptance" in done, "visualisation generation" in done)
+
+
 def agent_groups(state: dict) -> list[dict]:
-    """The four agents with model, duration and status (pending, running, complete, failed) from events and settings."""
+    """The four agents with model, duration, status (pending, running, complete, failed) and card state (waiting,
+    working, done, failed) from events, record keys and settings."""
     events = state.get("events", [])
     settings = state.get("release_settings") or {}
     run_status = state.get("status", "running")
-    last_stage = next((e["stage"] for e in reversed(events) if _agent_index(e.get("stage")) is not None), None)
+    # "dashboard completion" ends every run, whichever agent was at work: it says nothing about the Plotter.
+    last = next((i for e in reversed(events) if e.get("stage") != "dashboard completion"
+                 and (i := _agent_index(e.get("stage"))) is not None), None)
+    accepted = accepted_work(state)
     groups = []
     for index, agent in enumerate(AGENTS):
-        own = [e for e in events if _agent_index(e.get("stage")) == index]
+        own = [e for e in events if _agent_index(e.get("stage")) == index
+               and (e.get("stage"), e.get("kind")) != ("dashboard completion", "failure")]
         times = [t for t in map(_time, own) if t]
         if not own:
             status = "pending"
         elif run_status == "complete":
             status = "complete"
-        elif _agent_index(last_stage) == index:
-            status = "failed" if run_status == "failed" else "running"
-        else:
+        elif run_status == "failed" and index == last:
+            status = "failed"
+        elif accepted[index] or (last is not None and index < last):
             status = "complete"
+        else:
+            status = "running"
         groups.append({
             "number": index + 1, "name": agent["name"], "description": agent["description"],
             "stages": agent["stages"], "model": model_label(settings.get(agent["model_key"])),
             "seconds": (times[-1] - times[0]).total_seconds() if len(times) > 1 else 0.0,
-            "status": status,
+            "status": status, "state": CARD_STATES[status],
         })
     return groups
 
@@ -237,7 +252,9 @@ def fact_notes(state: dict) -> list[dict]:
             "fact": fact["name"], "headline": note.get("headline") or fact["name"],
             "fallback": not note.get("headline"), "detail": note.get("detail"),
             "joins": [{"Joins to": link["dimension_model"],
-                       "On": ", ".join(pair["fact_field"] for pair in link["key_pairs"])}
+                       # Older records name the fact's one field instead of key pairs.
+                       "On": ", ".join(pair["fact_field"] for pair in link.get("key_pairs", []))
+                             or link.get("fact_output_field", "")}
                       for link in fact.get("dimension_links", [])],
         })
     return result
@@ -253,25 +270,29 @@ def data_test_line(state: dict) -> dict | None:
 
 
 def analysis_sections(state: dict) -> list[dict]:
-    """Analysis sections by concept, in order. Results with no charts are left out (unless the record predates
-    plot_attempts); a result with neither charts nor skips gets one entry for its default chart file."""
+    """Analysis sections by concept, in order. In a finished run, results with neither charts nor skipped charts are
+    left out; while a run is unfinished or after it failed, every result is kept. A finished record that predates
+    plot_attempts gets one entry for each default chart file."""
     analyses = state.get("analysis", {}).get("analyses", [])
     charts_all = state.get("charts", [])
     findings = state.get("findings", [])
+    finished = state.get("status") not in ("running", "failed")
+    predates_attempts = finished and "plot_attempts" not in state
+    skips = [a for a in state.get("plot_attempts", []) if a.get("status") == "skipped"]
     sections = []
     for concept in dict.fromkeys(item.get("concept_id", item["title"]) for item in analyses):
         related = [(i, a) for i, a in enumerate(analyses) if a.get("concept_id", a["title"]) == concept]
         related = [(i, a) for i, a in related
-                   if any(c["result_index"] == i for c in charts_all) or "plot_attempts" not in state]
+                   if not finished or predates_attempts or any(c["result_index"] == i for c in charts_all)
+                   or any(s.get("result_index") == i for s in skips)]
         if not related:
             continue
         title = related[0][1]["title"]
         results = []
         for index, analysis in related:
             charts = [c for c in charts_all if c["result_index"] == index]
-            skipped = [a for a in state.get("plot_attempts", [])
-                       if a.get("result_index") == index and a.get("status") == "skipped"]
-            if not charts and not skipped:
+            skipped = [a for a in skips if a.get("result_index") == index]
+            if not charts and not skipped and predates_attempts:
                 charts = [{"title": analysis["title"], "file": f"chart_{index}.json"}]
             finding = findings[index] if index < len(findings) else {}
             methodology = finding.get("methodology") or {

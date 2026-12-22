@@ -229,28 +229,31 @@ def _label(name):
     return name.replace("_", " ")
 
 
-def _box(x, y, width, name, colour, limit):
-    label = _label(name)
-    shown = label if len(label) <= limit else label[:limit - 1] + "…"
-    return (f'<g><title>{escape(name)}</title><rect x="{x:.1f}" y="{y}" width="{width:.1f}" height="24" rx="4" '
-            f'style="fill:{colour};stroke:{colour}" fill-opacity=".22"/>'
-            f'<text x="{x + width / 2:.1f}" y="{y + 16}" text-anchor="middle">{escape(shown)}</text></g>')
+_HEIGHT, _BOX, _GAP, _REST = 122, 28, 3, 14  # the card preview's height and a box's, in px; the rest in percent
 
 
-def _row(names, y, colour, limit, extra):
-    """Evenly spaced boxes across 220 units; returns their SVG and the centre of each."""
-    slots = len(names) + (1 if extra else 0)
-    width = min(62.0 if colour == _DIMENSION else 90.0, (212 - 6 * (slots - 1)) / max(slots, 1))
-    gap = (212 - width * slots) / max(slots - 1, 1) if slots > 1 else 0
-    start = 4 if slots > 1 else (220 - width) / 2
+def _box(x, y, width, name, colour):
+    """A box placed by percentage across the picture; its name is cut with an ellipsis at the width it really has."""
+    place = f'x="{x:.2f}%" y="{y}" width="{width:.2f}%" height="{_BOX}"'
+    return (f'<g><title>{escape(name)}</title>'
+            f'<rect {place} rx="4" style="fill:{colour};stroke:{colour}" fill-opacity=".22"/>'
+            f'<foreignObject {place}><div title="{escape(name)}">{escape(_label(name))}</div></foreignObject></g>')
+
+
+def _row(names, y, colour, widest, extra):
+    """Boxes side by side across the picture, then "+N" in a narrow place; returns their SVG and the centre of each."""
+    rest = _REST + _GAP if extra else 0
+    width = min(widest, (100 - rest - _GAP * (len(names) - 1)) / max(len(names), 1))
+    gap = (100 - rest - width * len(names)) / max(len(names) - 1, 1)
+    start = (100 - rest - width) / 2 if len(names) == 1 else 0
     body, centres = "", {}
     for index, name in enumerate(names):
         x = start + index * (width + gap)
-        body += _box(x, y, width, name, colour, limit)
+        body += _box(x, y, width, name, colour)
         centres[name] = x + width / 2
     if extra:
-        x = start + len(names) * (width + gap)
-        body += f'<text x="{x + width / 2:.1f}" y="{y + 16}" text-anchor="middle" style="fill:var(--muted,#8b93a7)">+{extra}</text>'
+        body += (f'<foreignObject x="{100 - _REST}%" y="{y}" width="{_REST}%" height="{_BOX}">'
+                 f'<div class="more">+{extra}</div></foreignObject>')
     return body, centres
 
 
@@ -262,14 +265,14 @@ def model_thumbnail(target: dict) -> str:
     if not dimensions and not fact_names:
         return ""
     shown_dimensions, shown_facts = dimensions[:4], fact_names[:3]
-    top, top_x = _row(shown_dimensions, 2, _DIMENSION, 9, len(dimensions) - len(shown_dimensions))
-    bottom, bottom_x = _row(shown_facts, 56, _FACT, 14, len(fact_names) - len(shown_facts))
+    below = _HEIGHT - _BOX - 1
+    top, top_x = _row(shown_dimensions, 1, _DIMENSION, 60, len(dimensions) - len(shown_dimensions))
+    bottom, bottom_x = _row(shown_facts, below, _FACT, 80, len(fact_names) - len(shown_facts))
     lines = ""
     for fact in facts:
         for link in fact.get("dimension_links", []):
             a, b = bottom_x.get(fact.get("name")), top_x.get(link.get("dimension_model"))
             if a is not None and b is not None:
-                lines += f'<path d="M{a:.1f} 56 L{b:.1f} 26"/>'
-    return ('<svg class="dm" viewBox="0 0 220 82" aria-hidden="true">'
-            f'<g style="stroke:var(--muted,#8b93a7)" fill="none">{lines}</g>'
-            f'<g style="fill:var(--text,#e5e7eb)" font-size="10.5">{top}{bottom}</g></svg>')
+                lines += f'<line x1="{a:.2f}%" y1="{below}" x2="{b:.2f}%" y2="{_BOX + 1}"/>'
+    return (f'<svg class="dm" height="{_HEIGHT}" aria-hidden="true">'
+            f'<g style="stroke:var(--muted,#8b93a7)">{lines}</g>{top}{bottom}</svg>')

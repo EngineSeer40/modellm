@@ -1,6 +1,6 @@
 @font-face { font-family: "Source Sans"; font-weight: 200 900; font-style: normal; font-display: swap;
   src: url("source-sans.woff2") format("woff2"); }
-:root {
+:root, :host {
   color-scheme: dark light;
   --bg: #0e1117; --text: #fafafa; --muted: #a3a8b8; --surface: #262730; --border: rgba(250, 250, 250, 0.2);
   --accent: #ff4b4b; --code-bg: #1a1c24; --link: #7dd3fc;
@@ -8,7 +8,7 @@
   --gray-bg: rgba(250, 250, 250, 0.12); --red-bg: rgba(255, 75, 75, 0.2); --red: #ff9b9b;
 }
 @media (prefers-color-scheme: light) {
-  :root {
+  :root, :host {
     --bg: #ffffff; --text: #31333f; --muted: #6b6f7e; --surface: #f0f2f6; --border: rgba(49, 51, 63, 0.2);
     --code-bg: #f0f2f6; --link: #0b6bcb;
     --green-bg: rgba(33, 195, 84, 0.18); --green: #137333; --blue-bg: rgba(28, 131, 225, 0.15); --blue: #0b57a4;
@@ -17,7 +17,9 @@
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
-body {
+/* :host is the page inside the app, where there is no body. */
+:host { display: block; }
+body, :host {
   margin: 0; background: var(--bg); color: var(--text); line-height: 1.5; overflow-x: hidden;
   font: 16px/1.5 "Source Sans", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
@@ -28,7 +30,8 @@ h1 { font-size: clamp(2.2rem, 6vw, 3rem); line-height: 1.2; margin: 0; letter-sp
 h2 { font-size: 1.5rem; line-height: 1.3; margin: 1.25rem 0 0.75rem; }
 h3 { font-size: 1.15rem; margin: 1.25rem 0 0.25rem; }
 p { margin: 0 0 0.75rem; overflow-wrap: break-word; }
-a { color: var(--link); }
+/* Charts bring their own links, buttons and disclosure (the map's credit): the page's rules stay out of them. */
+:where(a:not(.chart *)) { color: var(--link); }
 .accent { color: var(--accent); }
 .muted { color: var(--muted); }
 .small { font-size: 0.85rem; }
@@ -39,13 +42,13 @@ header.top { margin-bottom: 1.25rem; }
 .brand .pitch { margin: 0; font-size: clamp(1.05rem, 1.3vw, 1.3rem); color: color-mix(in srgb, var(--text) 82%, var(--bg)); }
 .box { border: 1px solid var(--border); border-radius: 0.5rem; padding: 1rem; margin-bottom: 0.75rem; }
 .question h2 { margin: 0 0 0.2rem; }
-details > summary { cursor: pointer; padding: 0.4rem 0; }
-details > summary:hover { color: var(--accent); }
+details.box > summary, .card details > summary { cursor: pointer; padding: 0.4rem 0; }
+details.box > summary:hover, .card details > summary:hover { color: var(--accent); }
 .card details { border: 1px solid var(--border); border-radius: 0.4rem; padding: 0 0.75rem; margin-top: 0.5rem; }
 details.box { padding-top: 0.4rem; padding-bottom: 0.4rem; }
 pre { margin: 0; font: 0.85rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   white-space: pre-wrap; overflow-wrap: break-word; }
-pre.plain { padding: 0.5rem 0 0.75rem; font-family: inherit; font-size: 0.9rem; }
+pre.plain { padding: 0.5rem 0 0.75rem; font-family: inherit; font-size: 1.08rem; }
 pre.code { background: var(--code-bg); border-radius: 0.4rem; padding: 0.75rem; max-height: 320px; overflow: auto; }
 code { font: 0.9em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--code-bg);
   padding: 0.1em 0.35em; border-radius: 0.3rem; }
@@ -57,7 +60,7 @@ code { font: 0.9em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; bac
 .badge.blue { background: var(--blue-bg); color: var(--blue); }
 .badge.gray { background: var(--gray-bg); color: var(--muted); }
 .badge.red { background: var(--red-bg); color: var(--red); }
-button { font: inherit; color: inherit; }
+:where(button:not(.chart *)) { font: inherit; color: inherit; }
 [hidden] { display: none !important; }
 :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 .panel { padding-top: 0.5rem; }
@@ -82,6 +85,9 @@ th { font-weight: 600; color: var(--muted); }
 .card-head .md p:last-child { margin-bottom: 0; }
 iframe.diagram { display: block; width: 100%; max-width: 100%; height: 490px; border: 0; color-scheme: light; margin-bottom: 0.75rem; }
 .chart { width: 100%; min-height: 3rem; margin-bottom: 0.75rem; color: var(--muted); }
+/* The map's credit and the toolbar's tips, at the size of the page's small text. */
+.chart .maplibregl-ctrl-attrib.maplibregl-ctrl, .chart .maplibregl-ctrl-attrib.maplibregl-ctrl a { font-size: 0.87rem; }
+.chart .modebar .modebar-group a.modebar-btn::after, .chart .modebar .modebar-group button.modebar-btn::after { font-size: 0.87rem; }
 .chart-caption { margin: 1rem 0 0.25rem; }
 .trace h3 { margin-top: 0; }
 .section { border-top: 1px solid var(--border); margin-top: 1.5rem; }
@@ -89,7 +95,7 @@ iframe.diagram { display: block; width: 100%; max-width: 100%; height: 490px; bo
 /* The run as one row of cards: your data, the four agents in their own frame, Inspect. The cards are the tabs. */
 .flow { margin-top: 1rem; }
 .flowgrid { display: grid; grid-template-columns: minmax(0, 1.15fr) auto minmax(0, 5.6fr) minmax(0, 0.8fr); gap: 0.5rem; align-items: stretch; }
-.flow .arrow { align-self: center; text-align: center; font-size: 1.2rem; color: var(--muted); }
+.flow .arrow { align-self: center; text-align: center; font-size: 1.2rem; color: var(--muted); pointer-events: none; }
 .team { border: 1px solid var(--border); border-radius: 0.75rem; padding: 0.6rem; background: color-mix(in srgb, var(--text) 7%, var(--bg)); }
 .teamhead { padding: 0 0.25rem 0.5rem; }
 .teamhead span { margin-left: 0.5rem; }
@@ -102,31 +108,59 @@ iframe.diagram { display: block; width: 100%; max-width: 100%; height: 490px; bo
 .node:hover { border-color: var(--accent); }
 .node.io:has([aria-selected="true"]) { border-style: solid; }
 .node:has([aria-selected="true"]) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.node [role="tab"] { flex: 1; display: flex; flex-direction: column; align-items: stretch; text-align: left; background: none;
-  border: 0; padding: 0.7rem 0.7rem 0.5rem; cursor: pointer; }
+.node [role="tab"], .node .body { flex: 1; display: flex; flex-direction: column; align-items: stretch; text-align: left;
+  background: none; border: 0; padding: 0.7rem 0.7rem 0.5rem; }
+.node button[role="tab"] { cursor: pointer; }
 .node [role="tab"]:focus-visible { outline-offset: -4px; }
-.node .badge { font-size: 0.72rem; }
+.node .badge { font-size: 0.83rem; }
 .nh { white-space: nowrap; }
 .sub { margin: 0.1rem 0 0.5rem; }
-.pv { min-height: 118px; display: flex; flex-direction: column; justify-content: center; overflow: hidden; }
+.pv { min-height: 122px; display: flex; flex-direction: column; justify-content: center; overflow: hidden; }
 .out { font-size: 0.85rem; line-height: 1.3; margin-top: 0.5rem; min-height: 2.2em; }
-.mini { font-size: 0.74rem; }
-.mini td, .mini th { padding: 0.14rem 0.1rem; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mini { font-size: 0.85rem; line-height: 1.2; }
+.mini td, .mini th { padding: 0.07rem 0.1rem; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .mini td:last-child, .mini th:last-child { width: 1%; max-width: none; padding-left: 0.5rem; text-align: right; white-space: nowrap; }
-.mini th:last-child { white-space: normal; min-width: 4rem; font-size: 0.68rem; font-weight: 500; line-height: 1.15; vertical-align: bottom; }
+.mini th:last-child { white-space: normal; min-width: 4rem; font-size: 0.8rem; font-weight: 500; line-height: 1.15; vertical-align: bottom; }
 .mini th:last-child span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: break-word; }
 .mini .more, .mini .more + td { border: 0; }
 .mini .more { color: var(--muted); }
-.mini.files { font-size: 0.7rem; }
+.mini.files { font-size: 0.805rem; line-height: 1.25; }
 .mini.files td:last-child { color: var(--muted); }
 .know { gap: 0.15rem; font-size: 0.85rem; }
 .know b { font-size: 1.15rem; }
-.dm { width: 100%; }
-.dm text { font: 10.5px "Source Sans", sans-serif; fill: var(--text); }
+/* The model picture is not scaled: boxes are placed by percentage and keep their type size at any card width. */
+.dm { display: block; width: 100%; flex: none; }
+.dm div { font-size: 0.75rem; line-height: 28px; text-align: center; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; padding: 0 0.1rem; color: var(--text); }
+.dm div.more { color: var(--muted); }
 .plots { display: grid; grid-template-columns: 1fr 1fr; gap: 0.35rem; align-content: center; }
 .plots svg { border: 1px solid var(--border); border-radius: 0.3rem; width: 100%; background: rgba(127, 127, 127, 0.07); }
 .plots svg:first-child { grid-column: 1 / 3; height: 56px; }
-.plots .more { grid-column: 1 / 3; font-size: 0.8rem; color: var(--muted); }
+.plots .more { grid-column: 1 / 3; font-size: 0.92rem; color: var(--muted); }
+
+/* Cards of a run that is not finished. */
+.node.idle:hover, .node.waiting:hover { border-color: var(--border); }
+.node.working, .node.working:hover { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue); }
+.node.failed, .node.failed:hover { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.node.failed:has([aria-selected="true"]) { box-shadow: 0 0 0 2px var(--accent); }
+.node.waiting .nh strong { color: var(--muted); }
+.node.waiting .out, .node.idle .out, .node.working .out { color: var(--muted); }
+.state { font-weight: 600; color: var(--blue); }
+.state.bad { color: var(--red); }
+.pv.centre { align-items: center; }
+.node .icon { width: 46px; height: 46px; color: var(--muted); }
+.spin { display: inline-block; width: 2.6rem; height: 2.6rem; border: 4px solid var(--blue); border-right-color: transparent;
+  border-radius: 50%; animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+.mini.names td:last-child { padding-left: 0.25rem; }
+/* A long list scrolls inside the card, which keeps its height. */
+.pv:has(.names) { max-height: 122px; justify-content: safe center; overflow-y: auto; }
+.remove { background: none; border: 0; border-radius: 0.25rem; cursor: pointer; font-size: 1.09rem; line-height: 0.9;
+  padding: 0 0.3rem; color: var(--muted); }
+.remove:hover { color: var(--red); }
+.now h2, .stopped h2 { margin-top: 1rem; }
+pre.code.log { max-height: 340px; }
 
 /* "Show more": the full text and its short version sit in the page; the button swaps them. */
 .more-btn { display: block; background: none; border: 0; padding: 0.35rem 0 0; color: var(--link); cursor: pointer; font-size: 0.9rem; }
@@ -134,7 +168,7 @@ iframe.diagram { display: block; width: 100%; max-width: 100%; height: 490px; bo
 .peek pre.clip { max-height: none; overflow: hidden; }
 .peek:not(.open) pre.clip { -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent); }
 .peek pre.plain { line-height: 1.6; }
-.peek:not(.open) pre.plain.clip { max-height: calc(4.32rem + 0.5rem); padding-bottom: 0; }
+.peek:not(.open) pre.plain.clip { max-height: calc(5.184rem + 0.5rem); padding-bottom: 0; }
 .peek:not(.open) pre.code.clip { max-height: calc(3.8em + 0.75rem); padding-bottom: 0; }
 .peek.open pre.short, .peek:not(.open) pre.full { display: none; }
 .logbox { margin-top: 0.75rem; }
@@ -143,6 +177,27 @@ iframe.diagram { display: block; width: 100%; max-width: 100%; height: 490px; bo
 .filebox .table-wrap { margin-bottom: 0.25rem; }
 .filebox:not(.open) tbody tr:nth-child(n+3), .filebox:not(.open) > p, .filebox:not(.open) > .table-wrap ~ .table-wrap { display: none; }
 
+/* A card that has nothing to show yet is as tall as it will be when filled: 122px holds the tallest preview, and on
+   a wider window the chart pictures grow with the card (56px, a gap, then two pictures of 100 x 60 side by side). */
+@media (min-width: 1101px) {
+  .node.ai.idle, .node.ai.waiting, .node.ai.working, .node.ai.failed { container-type: inline-size; }
+  .node.ai .pv.centre { min-height: max(122px, calc(61.6px + 0.3 * (100cqw - 28px))); }
+  /* A narrower window cannot hold an agent's badge and name side by side, or every closing line on one line: every
+     card puts the name under the badge and keeps two lines at the foot. */
+  @media (max-width: 1360px) {
+    .node.ai .nh { display: flex; flex-direction: column; align-items: flex-start; }
+    .node.ai .out { min-height: 2.6em; }
+  }
+  /* A narrow card cannot hold "model · seconds · Working" on one line: it gets two, and its picture one line less. */
+  @container (max-width: 182px) {
+    .node.working .sub, .node.failed .sub { min-height: 3em; }
+    .node.ai.working .pv.centre, .node.ai.failed .pv { min-height: calc(122px - 1.5 * 0.85rem); }
+  }
+  /* At these widths the finished lines under the pictures still fit on one line: two lines here stay within 2.2em. */
+  @container (min-width: 160px) and (max-width: 182px) {
+    .node.idle .out, .node.waiting .out, .node.working .out, .node.failed .out { line-height: 1.1; }
+  }
+}
 @media (max-width: 1200px) {
   .head-row { flex-wrap: wrap; }
   .brand { display: contents; }

@@ -15,7 +15,7 @@ def model_diagram(target, schemas, *, fact_name=None, all_fields=False, dark=Fal
         ("#111827", "#E5E7EB", "#374151", "#9CA3AF") if dark else
         ("#FFFFFF", "#172033", "#CBD5E1", "#64748B")
     )
-    def text(x, y, value, *, fill=foreground, size=12, bold=False, max_chars=38):
+    def text(x, y, value, *, fill=foreground, size=14, bold=False, max_chars=38):
         value = str(value)
         label = value if len(value) <= max_chars else value[:max_chars-1] + "…"
         return (f'<text x="{x}" y="{y}" fill="{fill}" font-size="{size}" '
@@ -38,16 +38,16 @@ def model_diagram(target, schemas, *, fact_name=None, all_fields=False, dark=Fal
             card = [f'<rect x="{x}" y="{y}" width="{card_width}" height="{height}" rx="8" fill="{background}" stroke="{border}"/>',
                     f'<path d="M{x+8},{y} H{x+card_width-8} Q{x+card_width},{y} {x+card_width},{y+8} V{y+44} H{x} V{y+8} Q{x},{y} {x+8},{y}" fill="{accent}"/>',
                     text(x+12, y+19, name, fill="#FFFFFF", bold=True, max_chars=43),
-                    text(x+12, y+35, role.upper(), fill="#FFFFFF", size=10)]
+                    text(x+12, y+35, role.upper(), fill="#FFFFFF", size=13)]
             for i, field in enumerate(visible):
                 field_y = y + 65 + i * row_height
                 card.append(text(x+12, field_y+4, field, bold=field in keys, max_chars=30))
-                card.append(text(x+260, field_y+4, schema.get(field, ""), fill=muted, size=10, max_chars=10))
+                card.append(text(x+250, field_y+4, schema.get(field, ""), fill=muted, size=13, max_chars=10))
                 if i < len(visible)-1:
                     card.append(f'<line x1="{x+8}" y1="{field_y+11}" x2="{x+card_width-8}" y2="{field_y+11}" stroke="{border}" opacity=".35"/>')
             if not visible:
                 card.append(text(x+12, y+69, "No declared key fields", fill=muted))
-            card.append(text(x+12, y+height-10, f"{len(visible)} displayed / {len(fields)} fields", fill=muted, size=10))
+            card.append(text(x+12, y+height-10, f"{len(visible)} displayed / {len(fields)} fields", fill=muted, size=13))
             cards.extend(card)
             y += height + 35
         max_height = max(max_height, y)

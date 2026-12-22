@@ -1,0 +1,11 @@
+{#- There is no question before a run. #}
+{% if page != "before" %}
+<section data-part="question" class="box question" aria-label="The question">
+  <h2>{{ question }}</h2>
+  {% if request_long %}
+  <div class="peek"><pre class="plain clip short">{{ short_request }}</pre><pre class="plain full">{{ request }}</pre><button type="button" class="more-btn" aria-expanded="false">… show more</button></div>
+  {% else %}
+  <pre class="plain">{{ request }}</pre>
+  {% endif %}
+</section>
+{% endif %}

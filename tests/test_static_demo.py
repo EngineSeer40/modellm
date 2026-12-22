@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from src.ui.static_demo import export, markdown
+from src.ui.static_demo import build_context, export, markdown, render
 
 OWNER = "owner-session-7f3a"
 SCRIPT = "<script>alert(1)</script>"
@@ -298,3 +298,179 @@ def test_the_analyst_card_number_is_a_declared_measure_and_falls_back_to_names()
     assert _analyst_preview(frame, 3, spec)["headers"] == ("zone", "concentration ppm")
     assert _analyst_preview(frame, 3, {"measures": [{"field": "nothing"}]})["headers"] == ("zone", "easting m")  # name-based rule
     assert _analyst_preview(frame, 3, {"measures": "bad", "dimensions": [None]})["headers"] == ("zone", "easting m")
+
+
+# The keys and events of a run in the order workflow.py writes them; a cut after step n is the record at that moment.
+STEPS = (
+    ("loading data", "start", {}),
+    ("loading data", "done", {"raw_names": ["orders"]}),
+    ("profiling data", "done", {"profiles": {"orders": {"rows": 3, "columns": []}}}),
+    ("conceptual modelling", "model_text", {"conceptual_attempts": [{"proposal": {}}]}),
+    ("conceptual modelling", "done", {"plan": {"facts": [{"name": "fact_a", "grain": "g"}], "dimensions": []}}),
+    ("dbt compile/build/test", "result", {"dbt_results": [{"name": "test.a", "status": "pass"}],
+                                          "dbt_explanation": "Built.", "dbt_attempts": [{}]}),
+    ("validation and repair", "done", {"model_names": ["fact_a"]}),
+    ("analytical interpretation", "start", {"analysis_attempts": []}),
+    ("analytical interpretation", "done", {"analysis": {"analyses": [{"title": "Sales", "concept_id": "s"}]}}),
+    ("analysis acceptance", "contract_check", {"analysis_results": [{"result_id": "result_00", "rows": 3}]}),
+    ("analysis acceptance", "done", {}),
+    ("visualisation generation", "start", {"plot_attempts": [], "charts": []}),
+    ("visualisation generation", "contract_check", {"charts": [{"result_index": 0, "title": "A", "file": "c.json"}]}),
+    ("visualisation generation", "done", {}),
+)
+
+
+def cut(tmp_path, steps, **changes):
+    state = {"status": "running", "events": [], "run_dir": str(tmp_path)}
+    (tmp_path / "c.json").write_text('{"data": [], "layout": {}}')
+    for second, (stage, kind, keys) in enumerate(STEPS[:steps]):
+        state["events"].append({"time": f"2026-11-10T02:05:{second:02d}+00:00", "stage": stage, "kind": kind,
+                                "message": "I see orders."})
+        state.update(keys)
+    return {**state, **changes}
+
+
+def test_cards_are_done_only_when_their_work_is_accepted(tmp_path):
+    expected = {0: "waiting waiting waiting waiting waiting", 1: "working working waiting waiting waiting",
+                2: "working working waiting waiting waiting", 3: "done working waiting waiting waiting",
+                4: "done working waiting waiting waiting", 5: "done done waiting waiting waiting",
+                6: "done done working waiting waiting", 7: "done done done waiting waiting",
+                8: "done done done working waiting", 9: "done done done working waiting",
+                10: "done done done working waiting", 11: "done done done done waiting",
+                12: "done done done done working", 13: "done done done done working", 14: "done done done done done"}
+    for steps, states in expected.items():
+        context = build_context(cut(tmp_path, steps))
+        assert [context["data_state"], *(a["state"] for a in context["agents"])] == states.split(), steps
+        assert (context["page"], context["inspect_state"]) == ("running", "waiting")
+
+
+def test_an_unfinished_record_shows_no_content_before_it_exists(tmp_path):
+    first = build_context({"status": "running", "events": []})  # no run_dir yet
+    assert first["files"] == [] and first["sections"] == []
+    for steps in range(len(STEPS) + 1):
+        context = build_context(cut(tmp_path, steps))
+        assert bool(context["tally"]) == any(cards for _, cards, _ in context["noticed"]) == (steps >= 5), steps
+        assert bool(context["built"]) == bool(context["model_svg"]) == (steps >= 7), steps
+        assert bool(context["test_line"]) == bool(context["dbt_explanation"]) == (steps >= 7), steps
+        assert bool(context["sections"]) == bool(context["questions"]) == (steps >= 11), steps
+        assert bool(context["draws"]) == (steps >= 13), steps
+        charts = [c for s in context["sections"] for r in s["results"] for c in r["charts"]]
+        assert len(charts) == (1 if steps >= 13 else 0), steps
+    assert build_context(cut(tmp_path, 4, request="Why?"))["question"] != "Why?"
+    assert build_context(cut(tmp_path, 4, request="Why?", status="failed"))["question"] == "Why?"
+
+
+def test_a_failed_record_marks_only_the_agent_that_stopped(tmp_path):
+    state = cut(tmp_path, 6, status="failed")
+    state["events"].append({"time": "2026-11-10T02:06:00+00:00", "stage": "dashboard completion",
+                            "kind": "failure", "message": "boom"})
+    context = build_context(state)
+    assert [a["state"] for a in context["agents"]] == ["done", "failed", "waiting", "waiting"]
+    assert (context["page"], context["inspect_state"]) == ("failed", "done")
+    assert all("boom" not in a["log"] for a in context["agents"][2:])
+
+
+def test_the_database_stays_closed_until_the_analyst_has_written(tmp_path, monkeypatch):
+    opened = []
+    def spy(database, schema, name, limit):
+        opened.append(schema)
+        raise OSError("not a database")
+    monkeypatch.setattr("src.ui.static_demo.preview", spy)
+    (tmp_path / "modellm.duckdb").touch()
+    for steps in range(9):
+        build_context(cut(tmp_path, steps))
+    build_context(cut(tmp_path, len(STEPS)), database_allowed=False)
+    assert opened == []
+    build_context(cut(tmp_path, 9))
+    assert opened == ["raw"]
+    opened.clear()
+    build_context(cut(tmp_path, len(STEPS), status="complete"))
+    assert opened == ["raw", "analysis"]
+    opened.clear()
+    build_context(cut(tmp_path, 4, status="failed"))  # the run has ended
+    assert opened == ["raw"]
+
+
+def parts(context):
+    return render("cards.html.j2", context) + render("sections.html.j2", context)
+
+
+def card(html, number):
+    return html.split(f'data-part="card-{number}">')[1].split("</article>")[0]
+
+
+def test_each_state_has_its_own_card(tmp_path):
+    working = parts(build_context(cut(tmp_path, 8)))  # the Analyst at work
+    done, busy, waiting = card(working, 2), card(working, 3), card(working, 4)
+    assert "Agent 2 ✓" in done and 'class="spin"' not in done
+    assert 'class="spin"' in busy and '<b class="state">Working</b>' in busy and 'data-since="2026-11-10T02:05:07+00:00"' in busy
+    assert 'class="icon"' in waiting and "Waiting" in waiting and 'class="spin"' not in waiting
+    failed = card(parts(build_context(cut(tmp_path, 8, status="failed"))), 3)
+    assert "badge red" in failed and ">Failed</b>" in failed and 'class="spin"' not in failed and 'class="icon"' in failed
+    first = parts(build_context({"status": "running", "events": []}))
+    before = parts(build_context({}))
+    for html in (first, before):
+        assert all('class="icon"' in card(html, number) for number in range(6))
+        assert 'class="spin"' not in html and 'role="tabpanel"' not in html
+    assert "Waiting" not in before
+
+
+def test_waiting_cards_cannot_be_opened_and_the_working_one_can(tmp_path):
+    import re
+    def opened(context):
+        return [int(n) for n in re.findall(r'<button type="button" role="tab" id="tab-(\d)"', parts(context))]
+    assert opened(build_context({})) == [] and 'role="tab' not in parts(build_context({}))
+    running = build_context(cut(tmp_path, 8))
+    assert opened(running) == [0, 1, 2, 3]  # the working card too: it leads back to the live section
+    html = parts(running)
+    for number in (4, 5):
+        assert f'role="tab" id="tab-{number}" aria-disabled="true"' in card(html, number)
+        assert "tabindex" not in card(html, number) and "<button" not in card(html, number)
+    assert opened(build_context(cut(tmp_path, 8, status="failed"))) == [0, 1, 2, 3, 5]
+    chosen = parts({**build_context({}), "chosen": ["a.csv", "b.csv"]})
+    assert opened({**build_context({}), "chosen": ["a.csv"]}) == []
+    assert 'data-remove="a.csv" aria-label="Remove a.csv"' in chosen and "2 related files" in chosen
+
+
+def test_retries_are_not_on_the_surface_of_a_run(tmp_path):
+    state = cut(tmp_path, 8)
+    for kind, message in (("repair", "Requesting analysis correction 1/2"), ("failure", "Attempt 1: Analysis 1 failed"),
+                          ("start", "Validating and registering analysis attempt 2"), ("start", "Running the accepted queries")):
+        state["events"].append({"time": "2026-11-10T02:05:30+00:00", "stage": "analysis acceptance", "kind": kind,
+                                "message": message})
+    html = parts(build_context(state))
+    assert "Running the accepted queries" in html and "Analyst is working" in html
+    # The finished dbt section keeps the demo's own "passed ... on the first attempt"; the rest is what is new.
+    surface = render("cards.html.j2", build_context(state)) + html.split('data-key="now"')[1].split("</pre>")[0]
+    assert not any(word in surface.lower() for word in ("attempt", "repair", "correction", "retry", "↻"))
+
+
+def test_unfinished_parts_show_nothing_that_reads_as_a_result(tmp_path):
+    for steps in range(len(STEPS) + 1):
+        for status in ("running", "failed"):
+            html = parts(build_context(cut(tmp_path, steps, status=status)))
+            for words in ("0 related files", "<b>0</b> results", "Unavailable", "No analysis sections", "No accepted", "Draws 0 ",
+                          "Answers 0 ", "drawing 0 "):
+                assert words not in html, (steps, status, words)
+
+
+def test_file_names_log_text_and_errors_are_escaped_in_the_new_parts(tmp_path):
+    name = '"><img src=x onerror=alert(1)>.csv'
+    listed = parts({**build_context({}), "chosen": [name]})
+    state = cut(tmp_path, 8)
+    state["events"][-1]["message"] = SCRIPT
+    state["events"][-1]["kind"] = "tool_call"
+    working = parts(build_context(state))
+    broken = parts(build_context({**state, "status": "failed", "error": f"{SCRIPT} in /home/someone/x"}))
+    for html in (listed, working, broken):
+        assert "<script" not in html and "<img" not in html
+    assert "&lt;img" in listed and "&lt;script&gt;" in working
+    assert "&lt;script&gt;" in broken and "Technical detail" in broken and "/home/someone" not in broken
+    assert "The Analyst stopped" in broken and "stopped while the Analyst" in broken
+
+
+def test_a_failed_page_shows_the_error_without_its_repair_count(tmp_path):
+    error = "RuntimeError: dbt validation failed after 2 repairs: Compilation Error in model fact_orders"
+    state = cut(tmp_path, 8, status="failed", error=error)
+    assert build_context(state)["error"] == "RuntimeError: dbt validation failed: Compilation Error in model fact_orders"
+    assert state["error"] == error  # the record, which Inspect's app part prints, keeps the full text

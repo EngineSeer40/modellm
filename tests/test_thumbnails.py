@@ -59,9 +59,9 @@ def test_model_picture_links_and_overflow():
                   {"name": "fact_b"}, {"name": "fact_c"}, {"name": "fact_d"}],
     }
     svg = model_thumbnail(target)
-    assert count(svg, "path") == 1  # the d5 link is not shown: that dimension is cut
-    assert "+2" in svg and "+1" in svg and "d0" in svg and "dim_d0" in svg
-    assert "in store sales" not in svg.split("<title>")[0] and "…" in svg
+    assert count(svg, "line") == 1  # the d5 link is not shown: that dimension is cut
+    assert ">+2<" in svg and ">+1<" in svg and ">d0<" in svg and "dim_d0" in svg
+    assert ">in store sales with a long name<" in svg  # cut by the style sheet, at the width it has
     assert "<title>fact_in_store_sales_with_a_long_name</title>" in svg
     assert model_thumbnail({"dimensions": [], "facts": []}) == ""
 

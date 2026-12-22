@@ -1,0 +1,64 @@
+{#- The run as one row of cards. A card is a tab once its step has finished or failed.
+    States: waiting (that step's icon), working (spinner), done, failed. Before a run nothing can be opened. -#}
+{%- set ICONS = {
+  "Your data": '<path d="M8 3h8l4 4v11H8zM16 3v4h4"/><path d="M4 7v14h11"/>',
+  "Modeller": '<rect x="3" y="3" width="7" height="6" rx="1"/><rect x="14" y="3" width="7" height="6" rx="1"/><rect x="8.5" y="15" width="7" height="6" rx="1"/><path d="M6.5 9l5 6M17.5 9l-5 6"/>',
+  "dbt engineer": '<ellipse cx="10" cy="6" rx="7" ry="3"/><path d="M3 6v11c0 1.7 3.1 3 7 3M17 6v5M3 11.5c0 1.7 3.1 3 7 3"/><path d="M13 17.5l2.5 2.5 5-5.5"/>',
+  "Analyst": '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M3 14.5h18M14 9v11"/>',
+  "Plotter": '<path d="M4 4v16h16"/><path d="M8 16v-4M12.5 16V8M17 16v-6"/>',
+  "Inspect": '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M9.5 2.5h5M12 2.5V5"/>'} %}
+{%- set MAKES = {"Modeller": "Designs the data model", "dbt engineer": "Builds and tests the model",
+  "Analyst": "Answers the questions in SQL", "Plotter": "Draws the charts", "Inspect": "Time, cost and full trace"} %}
+
+{%- macro icon(name) %}<div class="pv centre"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">{{ ICONS[name]|safe }}</svg></div>{% endmacro %}
+{%- macro spinner() %}<div class="pv centre"><span class="spin" aria-hidden="true"></span></div>{% endmacro %}
+
+{#- The frame of one card around its content: a button that is a tab, a tab that cannot be opened yet, or plain text. #}
+{%- macro card(number, state, cls, chosen_list=false) %}
+{%- set quiet = "" if state == "done" else "idle" if state == "waiting" and page == "before" else state %}
+<article class="node {{ cls }}{{ ' ' ~ quiet if quiet }}" data-part="card-{{ number }}">
+{%- if chosen_list or page == "before" -%}
+<div class="body">{{ caller() }}</div>
+{%- elif state in ("done", "failed", "working") -%}
+<button type="button" role="tab" id="tab-{{ number }}" aria-controls="panel-{{ number }}" aria-selected="{{ 'true' if follow == number else 'false' }}" tabindex="{{ '0' if follow == number else '-1' }}">{{ caller() }}</button>
+{%- else -%}
+<div class="body" role="tab" id="tab-{{ number }}" aria-disabled="true" aria-selected="false">{{ caller() }}</div>
+{%- endif -%}
+</article>
+{%- endmacro %}
+
+<section class="flow" aria-label="The run, step by step" data-part="flow" data-page="{{ page }}" data-follow="{{ follow }}" data-run="{{ run }}"><div class="flowgrid"{% if page != "before" %} role="tablist" aria-label="Run details"{% endif %}>
+{#- Your data #}
+{% set listed = chosen if page == "before" and chosen else [] %}
+{% set file_count = (listed or files)|length %}
+{% call card(0, data_state, "io", listed|length > 0) %}<span class="nh"><strong>Your data</strong></span><span class="muted small sub">The input{% if data_state == "working" %} · <b class="state">Working</b>{% endif %}</span>
+{%- if listed %}<div class="pv"><table class="mini files names">{% for name in listed %}<tr data-key="{{ name }}"><td title="{{ name }}">{{ name }}</td><td><button type="button" class="remove" data-remove="{{ name }}" aria-label="Remove {{ name }}" title="Remove {{ name }}">×</button></td></tr>{% endfor %}</table></div>
+{%- elif data_state == "working" %}{{ spinner() }}
+{%- elif data_state == "done" %}<div class="pv">{% if files %}<table class="mini files">{% for f in files %}<tr><td>{{ f.name }}</td><td>{{ f.rows or "" }}</td></tr>{% endfor %}</table>{% endif %}</div>
+{%- else %}{{ icon("Your data") }}
+{%- endif %}<span class="out">{% if file_count or data_state == "done" %}{{ file_count }} related file{{ '' if file_count == 1 else 's' }}{% else %}2 to 6 related files{% endif %}</span>{% endcall %}<div class="arrow" aria-hidden="true">→</div>
+<div class="team"><div class="teamhead"><strong>Four specialised AI agents</strong> <span class="muted small">Each one's work is checked before the next starts</span></div><div class="teamgrid">
+{%- for agent in agents %}
+{%- set finished = agent.state in ("done", "failed") %}
+{%- set has = finished and [tally|length, built, sections|length, plots|length][loop.index0] %}
+{%- call card(agent.number, agent.state, "ai") %}<span class="nh"><span class="badge {{ agent.colour }}">Agent {{ agent.number }}{{ agent.mark }}</span> <strong>{{ agent.name }}</strong></span><span class="muted small sub">
+{%- if agent.state == "working" %}{% if agent.model %}{{ agent.model }} · {% endif %}<span class="secs"{% if agent.since %} data-since="{{ agent.since }}"{% endif %}>{{ agent.seconds }}</span> s · <b class="state">Working</b>
+{%- elif agent.state == "failed" %}{% if agent.detail %}{{ agent.detail }} · {% endif %}<b class="state bad">Failed</b>
+{%- elif agent.state == "waiting" and page != "before" %}{% if agent.model %}{{ agent.model }} · {% endif %}{{ "Not run" if page == "failed" else "Waiting" }}
+{%- else %}{{ agent.detail }}
+{%- endif %}</span>
+{%- if agent.state == "working" %}{{ spinner() }}<span class="out">{{ MAKES[agent.name] }}</span>
+{%- elif agent.state == "waiting" or (agent.state == "failed" and not has) %}{{ icon(agent.name) }}<span class="out">{{ MAKES[agent.name] }}</span>
+{%- elif agent.number == 1 %}<div class="pv know">{% for n, label in tally %}<div><b>{{ n }}</b> {{ label }}</div>{% endfor %}</div><span class="out">Designs the data model</span>
+{%- elif agent.number == 2 %}<div class="pv">{{ model_svg }}</div><span class="out">{{ built }}</span>
+{%- elif agent.number == 3 %}<div class="pv">{% if analyst_card %}<table class="mini"><tr><th>{{ analyst_card.headers[0] }}</th><th><span>{{ analyst_card.headers[1] }}</span></th></tr>{% for a, b in analyst_card.rows %}<tr><td>{{ a }}</td><td>{{ b }}</td></tr>{% endfor %}{% if analyst_card.more %}<tr><td class="more">… {{ "{:,}".format(analyst_card.more) }} more</td><td></td></tr>{% endif %}</table>{% else %}<div class="know"><div><b>{{ sections|map(attribute="results")|map("length")|sum }}</b> results</div></div>{% endif %}</div><span class="out">{{ questions }}</span>
+{%- else %}<div class="pv plots">{% for svg in plots %}{{ svg }}{% endfor %}{% if plots_more %}<span class="more">+{{ plots_more }} more</span>{% endif %}</div><span class="out">{% if agent.state == "failed" %}Stopped after drawing {{ chart_count }} chart{{ '' if chart_count == 1 else 's' }}{% else %}{{ draws }}{% endif %}</span>
+{%- endif %}{% endcall %}{% if not loop.last %}<div class="arrow" aria-hidden="true">→</div>{% endif %}
+{%- endfor %}
+</div></div>
+{#- Inspect #}
+{% call card(5, inspect_state, "io after") %}<span class="nh"><strong>Inspect</strong></span><span class="muted small sub">After the run</span>
+{%- if inspect_state == "done" %}<div class="pv know">{% if page == "complete" or run_time != "Unavailable" %}<div><b>{{ run_time }}</b></div>{% endif %}{% if run_cost %}<div><b>{{ run_cost }}</b></div>{% endif %}</div><span class="out">{{ "Time and cost" if page == "failed" and not trace_url else MAKES["Inspect"] }}</span>
+{%- else %}{{ icon("Inspect") }}<span class="out">{{ MAKES["Inspect"] }}</span>
+{%- endif %}{% endcall %}
+</div></section>

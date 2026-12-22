@@ -1,10 +1,9 @@
-"""Result, model and diagnostic views over a saved workflow result."""
+"""The app's own part of Inspect, below the shared page: what a saved workflow result holds beyond it."""
 
 import json
 from pathlib import Path
 
 import duckdb
-import plotly.io as pio
 import streamlit as st
 
 from src.run import RunState
@@ -12,26 +11,15 @@ from src.data import preview
 from src.storage import DUCKDB_FILENAME
 from src.usage import summarize_usage
 
-from .progress import duration_label, failure_message, repair_counts
+from .progress import duration_label, repair_counts
 from .model_diagram import model_diagram
 from .live import _conceptual
-from .story import (analysis_sections, fact_notes, model_rows, source_files, story_cards, target_model,
-                    data_test_line)
-from .presentation import concise_numbers, display_table, finding_bullets, format_chart
+from .story import (analysis_sections, data_test_line, metrics, model_rows, source_files, target_model)
+from .presentation import display_table, finding_bullets
 
 
 def usage_for(state: RunState):
     return state.get("usage") or summarize_usage(state.get("events", []))
-
-
-def render_outcome(state: RunState):
-    if state["status"] == "failed":
-        st.error(failure_message(state))
-        st.caption(f"Run ID: {state['run_id']} · Diagnostics and usage are in Inspect.")
-    elif state["status"] == "complete":
-        st.success("Analysis completed. Your dashboard is ready.")
-    else:
-        st.info("This run has not completed.")
 
 
 def render_usage(state: RunState):
@@ -62,10 +50,6 @@ def render_usage(state: RunState):
                f"{usage['pricing_basis']}.")
 
 
-def _no_run(message="Run an analysis to see this tab."):
-    st.info(message)
-
-
 def _preview(database, schema, name):
     if not database.exists():
         st.info("This run's stored database has expired. Saved model details and dashboard artifacts remain available.")
@@ -76,65 +60,29 @@ def _preview(database, schema, name):
         st.warning("This table is unavailable in the saved database. Its recorded schema and diagnostics are still available.")
 
 
-def _card(headline, detail=None, *, badge=None):
-    with st.container(border=True):
-        st.markdown((f":gray-badge[{badge}] " if badge else "") + headline)
-        if detail and " ".join(detail.split()) != " ".join(headline.split()):
-            with st.expander("In the agent's words"):
-                st.write(detail)
-
-
-def render_data(state: RunState | None):
-    if not state:
-        return _no_run("Run an analysis to inspect its source files.")
-    files = source_files(state)
-    database = Path(state["run_dir"]) / DUCKDB_FILENAME
-    st.subheader(f"{len(files)} related file{'s' if len(files) != 1 else ''}, as uploaded")
-    for item in files:
-        rows = item["rows"]
-        label = f"**{item['name']}**" + (f" · {rows:,} rows · {item['column_count']} columns" if rows is not None else "")
-        with st.expander(label):
+def _source_tables(state, database):
+    for item in source_files(state):
+        with st.expander(f"Source table · {item['name']}"):
             _preview(database, "raw", item["name"])
-            if item["profile"]:
-                st.caption("Column profile")
-                st.dataframe(item["profile"], hide_index=True, width="stretch")
-    if not files:
-        st.info("No source files are recorded for this run.")
 
 
-def render_noticed(state: RunState | None):
-    if not state:
-        return _no_run("Run an analysis to see what the agent noticed.")
-    cards = story_cards(state)
-    for column, (title, key, badge) in zip(st.columns(3), (
-            ("Noticed", "noticed", None), ("Assumed", "assumed", None), ("Couldn't settle", "unsettled", "open"))):
-        with column:
-            st.subheader(title)
-            for item in cards[key]:
-                _card(item["headline"], item["detail"], badge=badge)
-            if not cards[key]:
-                st.caption("None recorded")
-
-
-def render_model(state: RunState | None):
-    if not state:
-        return _no_run("Run an analysis to inspect its data model.")
-    database = Path(state["run_dir"]) / DUCKDB_FILENAME
+def _diagram(state):
     target = target_model(state)
-    dimensions, facts = target.get("dimensions", []), target.get("facts", [])
-    if dimensions or facts:
-        st.subheader("The data model")
+    facts = target.get("facts", [])
+    if not (facts or target.get("dimensions")):
+        return
+    with st.expander("Data model diagram"):
         scope_col, fields_col = st.columns([3, 1])
         scope = scope_col.selectbox("Diagram scope", ["All models", *[f["name"] for f in facts]],
                                     key=f"diagram_scope_{state['run_id']}")
         all_fields = fields_col.toggle("Show all fields", value=False, key=f"diagram_details_{state['run_id']}")
-        st.caption("Facts in teal · Dimensions in blue · Connections use declared field pairs, not inferred foreign keys.")
         st.iframe(model_diagram(target, state.get("model_schemas", {}),
                                 fact_name=None if scope == "All models" else scope,
                                 all_fields=all_fields, dark=st.context.theme.type == "dark"), height=490)
         st.dataframe(model_rows(state), hide_index=True, width="stretch")
-    else:
-        st.info("No accepted model plan is available for this run.")
+
+
+def _built_tables(state, database):
     names = state.get("model_names", [])
     validation = any(e.get("stage") == "validation and repair" and e.get("kind") == "done"
                      for e in state.get("events", []))
@@ -145,6 +93,12 @@ def render_model(state: RunState | None):
             st.warning("Tables are available, but model validation did not complete.")
         else:
             st.info("No built models are available for this run.")
+        # The page shows these two once the tables are built; a run that stopped before that shows them only here.
+        if state["status"] == "failed":
+            if line := data_test_line(state):
+                st.markdown(f"**{line['passed']} of {line['total']} data tests passed**")
+            if state.get("dbt_explanation"):
+                st.markdown(state["dbt_explanation"])
         if names:
             name = st.selectbox("Model preview", names, key=f"model_{state['run_id']}")
             _preview(database, "main", name)
@@ -155,65 +109,29 @@ def render_model(state: RunState | None):
                              hide_index=True, width="stretch")
 
 
-def render_why(state: RunState | None):
-    if not state:
-        return _no_run("Run an analysis to see why its model is built this way.")
-    facts = fact_notes(state)
-    if not facts:
-        st.info("No accepted model plan is available for this run.")
-    for start in range(0, len(facts), 2):
-        for column, fact in zip(st.columns(2), facts[start:start + 2]):
-            with column:
-                _card(f"**{fact['fact']}**" if fact["fallback"] else fact["headline"], fact["detail"])
-                st.dataframe(fact["joins"], hide_index=True, width="stretch")
-    if line := data_test_line(state):
-        st.success(f"Built with dbt: **{line['passed']} of {line['total']} data tests passed**"
-                   + (" on the first attempt." if line["first_attempt"] else "."))
-    if state.get("dbt_explanation"):
-        with st.expander("How it was built"):
-            st.markdown(state["dbt_explanation"])
-
-
-def render_analysis(state: RunState | None):
-    if not state:
-        return _no_run("Upload related datasets and describe your question in Run to create a dashboard.")
-    if state["status"] != "complete":
-        render_outcome(state)
-        st.info("A completed run is required to display the dashboard. The other tabs show whatever was built so far.")
+def _observations(state):
+    """What records made before the Analyst's results replaced findings still hold."""
+    findings = state.get("findings", [])
+    if state["status"] != "complete" or not any(f.get("text") or f.get("evidence") for f in findings):
         return
-    run_dir = Path(state["run_dir"])
-    for section in analysis_sections(state):
-        st.divider()
-        st.subheader(section["title"])
-        if section["question"]:
-            st.caption(section["question"])
-        for result in section["results"]:
-            index = result["index"]
-            for chart in result["charts"]:
-                if chart["show_title"]:
-                    st.caption(chart["title"])
-                path = run_dir / chart["file"]
-                if path.exists():
-                    st.plotly_chart(format_chart(pio.read_json(path)), width="stretch", key=f"chart_{state['run_id']}_{chart['file']}")
-                else:
-                    st.caption("This saved chart is unavailable. The methodology remains below.")
-            findings = state.get("findings", [])
-            finding = findings[index] if index < len(findings) else {}
-            if finding.get("text"):
-                st.markdown("**Analysis Observations**")
-                st.table([{"Observation": " ".join(item.split())}
-                          for item in finding_bullets(finding["text"])], hide_index=True)
-            if finding.get("evidence"):
-                with st.expander("Supporting evidence"):
-                    for evidence in finding["evidence"]:
-                        st.caption(f"Evidence {evidence['id']}")
-                        st.dataframe(display_table([row.get("values", row) for row in evidence["rows"]]), hide_index=True, width="stretch")
-                        if evidence.get("truncated"):
-                            st.caption("This evidence preview is truncated; its selection is recorded in Inspect.")
-            with st.expander("How this was calculated"):
-                for label, value in result["calculation"].items():
-                    st.markdown(f"**{label.replace('_', ' ').capitalize()}**")
-                    st.write(concise_numbers(value))
+    with st.expander("Analysis observations and evidence"):
+        for section in analysis_sections(state):
+            st.subheader(section["title"])
+            for result in section["results"]:
+                index = result["index"]
+                finding = findings[index] if index < len(findings) else {}
+                if finding.get("text"):
+                    st.markdown("**Analysis Observations**")
+                    st.table([{"Observation": " ".join(item.split())}
+                              for item in finding_bullets(finding["text"])], hide_index=True)
+                if finding.get("evidence"):
+                    with st.expander("Supporting evidence"):
+                        for evidence in finding["evidence"]:
+                            st.caption(f"Evidence {evidence['id']}")
+                            st.dataframe(display_table([row.get("values", row) for row in evidence["rows"]]),
+                                         hide_index=True, width="stretch")
+                            if evidence.get("truncated"):
+                                st.caption("This evidence preview is truncated; its selection is recorded in Inspect.")
 
 
 def _unresolved_issues(issues, *, key):
@@ -224,18 +142,15 @@ def _unresolved_issues(issues, *, key):
             st.caption("None recorded")
 
 
-def render_inspect(state: RunState | None):
-    st.header("Inspect")
-    if not state:
-        st.info("Run details and diagnostics appear here after execution.")
-        return
+def render_inspect(state: RunState, *, saved=False):
+    """What only the app shows about a finished or failed run. The shared page's Inspect section has the trace
+    link, the usage numbers and each agent's log."""
     events = state.get("events", [])
-    if trace_url := state.get("langfuse_trace_url"):
-        with st.container(border=True):
-            st.markdown("### 🪢 The full agent trace, in Langfuse")
-            st.markdown("Every prompt, model reply, tool call and SQL query from all four agents, in order, with timings, "
-                        "tokens and cost. [Langfuse](https://langfuse.com) is an open-source observability tool for LLM applications.")
-            st.link_button("Open this run's trace", trace_url, type="primary")
+    database = Path(state["run_dir"]) / DUCKDB_FILENAME
+    if saved:
+        st.caption(f"Saved run: {state['run_id']} · Model execution disabled")
+    for column, (label, value) in zip(st.columns(6), metrics(state).items()):
+        column.metric(label, value or "Unavailable")
     render_usage(state)
     st.caption(f"Run ID: {state['run_id']} · Status: {state['status']} · Duration: {duration_label(state)}")
     if state.get("error"):
@@ -267,7 +182,7 @@ def render_inspect(state: RunState | None):
             _unresolved_issues(finding_issues, key=f"finding_issues_{state['run_id']}")
         st.subheader("Plotting")
         _unresolved_issues([
-            f"Chart skipped: {attempt['title']}. {attempt['error']}"
+            f"Chart skipped: {attempt['title']}. {attempt.get('error', '')}"
             for attempt in state.get("plot_attempts", []) if attempt.get("status") == "skipped"
         ], key=f"plotting_issues_{state['run_id']}")
         known_issues = set(source_issues + analysis_issues + finding_issues)
@@ -278,7 +193,11 @@ def render_inspect(state: RunState | None):
             _unresolved_issues(unassigned, key=f"other_issues_{state['run_id']}")
     with st.expander("Conceptual model tables"):
         # Full grains and business process/entity names appear on neither tab 3 nor tab 4.
-        _conceptual(state, [e for e in events if e.get("stage") == "conceptual modelling"], decisions_as_table=True)
+        _conceptual(state, [e for e in events if e.get("stage") == "conceptual modelling"])
+    _diagram(state)
+    _source_tables(state, database)
+    _built_tables(state, database)
+    _observations(state)
     with st.expander("Validation and repairs"):
         st.dataframe([{"Stage": stage, "Repairs attempted": count} for stage, count in repair_counts(state).items()],
                      hide_index=True, width="stretch")

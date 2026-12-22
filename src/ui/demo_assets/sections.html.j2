@@ -1,0 +1,211 @@
+{#- One section per card that has something to show: the finished work, the work in progress, or where it stopped. #}
+{%- set DOING = ["Working out what each file holds and how they fit together.", "Building the data model and testing it.",
+  "Writing the SQL that answers the question.", "Drawing a chart for each result."] %}
+
+{%- macro panel(number) %}
+<section data-part="panel-{{ number }}" role="tabpanel" id="panel-{{ number }}" aria-labelledby="tab-{{ number }}" class="panel"{% if follow != number %} hidden{% endif %}>
+{{ caller() }}</section>
+{%- endmacro %}
+
+{%- macro stopped() %}
+  <div class="section stopped" data-key="stopped" role="alert">
+  <h2>{% if failed %}The {{ agents[failed - 1].name }} stopped{% else %}The run stopped{% endif %}</h2>
+  <p>{{ failure_message }}</p>
+  {% if error %}<details data-key="error" class="box"><summary>Technical detail</summary><pre class="code" tabindex="0">{{ error }}</pre></details>{% endif %}
+  </div>
+{%- endmacro %}
+
+{%- macro data_body() %}
+  <h2>{{ files|length }} related file{{ '' if files|length == 1 else 's' }}, as uploaded</h2>
+  {% for f in files %}
+  <div data-key="file-{{ f.name }}" class="box{{ ' peek filebox' if f.more else '' }}"><div class="fh"><strong>{{ f.name }}</strong>{% if f.rows %} <span class="muted">· {{ f.rows }} rows · {{ f.columns }} columns</span>{% endif %}</div>
+    {% if f.preview.rows is defined %}
+    <div class="table-wrap"><table>
+      <thead><tr>{% for c in f.preview.columns %}<th>{{ c }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for row in f.preview.rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    </table></div>
+    <p class="muted small">{{ f.preview.caption }}</p>
+    {% else %}
+    <div class="notice">{{ f.preview.message }}</div>
+    {% endif %}
+    {% if f.profile %}
+    <p class="muted small">Column profile</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Column</th><th>Type</th><th>Nulls</th><th>Distinct values</th><th>Unique</th></tr></thead>
+      <tbody>{% for row in f.profile %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    </table></div>
+    {% endif %}
+    {% if f.more %}<button type="button" class="more-btn" aria-expanded="false">… show more</button>{% endif %}
+  </div>
+  {% else %}
+  <p class="notice">No source files are recorded for this run.</p>
+  {% endfor %}
+{%- endmacro %}
+
+{%- macro modeller_body() %}
+  <div class="cols3">
+    {% for heading, cards, badge in noticed %}
+    <div>
+      <h2>{{ heading }}</h2>
+      {% for c in cards %}
+      <div class="box card">
+        <div class="card-head">{% if badge %}<span class="badge gray">{{ badge }}</span>{% endif %}<div class="md">{{ c.headline|md }}</div></div>
+        {% if c.detail and c.detail.split()|join(' ') != c.headline.split()|join(' ') %}
+        <details><summary>In the agent's words</summary><div class="prose">{{ c.detail|md }}</div></details>
+        {% endif %}
+      </div>
+      {% else %}
+      <p class="muted">None recorded</p>
+      {% endfor %}
+    </div>
+    {% endfor %}
+  </div>
+  <h2>Why it's built this way</h2>
+  {% if not facts %}<p class="notice">No accepted model plan is available for this run.</p>{% endif %}
+  <div class="cols2">
+    {% for fact in facts %}
+    <div>
+      <div class="box card">
+        <div>{% if fact.fallback %}<strong>{{ fact.fact }}</strong>{% else %}{{ fact.headline|md }}{% endif %}</div>
+        {% if fact.detail and fact.detail.split()|join(' ') != fact.headline.split()|join(' ') %}
+        <details><summary>In the agent's words</summary><div class="prose">{{ fact.detail|md }}</div></details>
+        {% endif %}
+      </div>
+      {% if fact.joins %}
+      <div class="table-wrap"><table>
+        <thead><tr><th>Joins to</th><th>On</th></tr></thead>
+        <tbody>{% for j in fact.joins %}<tr><td>{{ j["Joins to"] }}</td><td>{{ j["On"] }}</td></tr>{% endfor %}</tbody>
+      </table></div>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+{%- endmacro %}
+
+{%- macro dbt_body() %}
+  {% if has_model %}
+  <h2>The data model</h2>
+  <p class="muted">Facts in teal · Dimensions in blue · Connections use declared field pairs, not inferred foreign keys.</p>
+  {% if diagrams %}
+  <iframe data-key="diagram" data-v="{{ diagram_v }}" class="diagram" title="Data model diagram: facts, dimensions and their connections" height="490"
+          data-dark="diagram-dark.html" data-light="diagram-light.html" loading="lazy"></iframe>
+  {% endif %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Table</th><th>Role</th><th>One row is</th></tr></thead>
+    <tbody>{% for r in model_rows %}<tr><td>{{ r["Table"] }}</td><td>{{ r["Role"] }}</td><td>{{ r["One row is"] }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}
+  <p class="notice">No accepted model plan is available for this run.</p>
+  {% endif %}
+  {% if test_line %}
+  <p class="notice good">Built with dbt: <strong>{{ test_line.passed }} of {{ test_line.total }} data tests passed</strong>{{ " on the first attempt." if test_line.first_attempt else "." }}</p>
+  {% endif %}
+  {% if dbt_explanation %}
+  <details data-key="built" class="box"><summary>How it was built</summary><div class="prose">{{ dbt_explanation|md }}</div></details>
+  {% endif %}
+{%- endmacro %}
+
+{%- macro analyst_body() %}
+  {% for s in sections %}
+  <div class="section" data-key="{{ s.key }}">
+    <h2>{{ s.title }}</h2>
+    {% if s.question %}<p class="muted">{{ s.question }}</p>{% endif %}
+    {% for r in s.results %}
+    {% if r.table %}
+    <div class="table-wrap"><table>
+      <thead><tr>{% for c in r.table.columns %}<th>{{ c }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for row in r.table.rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    </table></div>
+    <p class="muted small">First {{ r.table.shown }} of {{ r.table.total }} rows</p>
+    {% else %}
+    <p class="notice">The result rows are not part of this saved demo.</p>
+    {% endif %}
+    <details data-key="calc-{{ r.index }}" class="box"><summary>How this was calculated</summary>
+      <div class="prose">{% for label, value in r.calculation %}<p><strong>{{ label }}</strong><br>{{ value }}</p>{% endfor %}</div>
+    </details>
+    {% if r.sql %}<details data-key="sql-{{ r.index }}" class="box"><summary>The SQL</summary><pre class="code">{{ r.sql }}</pre></details>{% endif %}
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="notice">No analysis sections are recorded for this run.</p>
+  {% endfor %}
+{%- endmacro %}
+
+{%- macro plotter_body() %}
+    {% for s in drawn_sections %}
+  <div class="section" data-key="{{ s.key }}">
+    <h2>{{ s.title }}</h2>
+    {% if s.question %}<p class="muted">{{ s.question }}</p>{% endif %}
+    {% for r in s.results %}
+    {% for chart in r.charts %}
+    {% if chart.show_title %}<p class="muted small chart-caption">{{ chart.title }}</p>{% endif %}
+    {% if chart.src %}
+    <div class="chart" data-key="{{ chart.v }}" data-v="{{ chart.v }}" role="group" aria-label="Chart: {{ chart.title }}" data-src="{{ chart.src }}">Loading chart…</div>
+    {% else %}
+    <p class="notice">This chart is unavailable.</p>
+    {% endif %}
+    {% endfor %}
+    {% for t in r.skipped %}<p class="muted small">Chart skipped: {{ t }}.</p>{% endfor %}
+    {% endfor %}
+  </div>
+  {% else %}
+  {% if page == "complete" %}<p class="notice">No analysis sections are recorded for this run.</p>{% endif %}
+  {% endfor %}
+{%- endmacro %}
+
+{%- macro inspect_body() %}
+  <h2>Inspect</h2>
+  {% if date %}<p class="muted">Saved run from {{ date }}</p>{% endif %}
+  {% if trace_url %}
+  <div class="box trace">
+    <h3>🪢 The full agent trace, in Langfuse</h3>
+    <p>Every prompt, model reply, tool call and SQL query from all four agents, in order, with timings, tokens and cost. <a href="https://langfuse.com" target="_blank" rel="noopener noreferrer">Langfuse</a> is an open-source observability tool for LLM applications.</p>
+    <a class="button primary" href="{{ trace_url }}" target="_blank" rel="noopener noreferrer">Open this run's trace</a>
+  </div>
+  {% endif %}
+  <h3>Model usage and cost</h3>
+  <div class="metrics">
+    {% for label, value in usage.numbers if page == "complete" or value != "Unavailable" %}
+    <div class="metric"><div class="metric-label">{{ label }}</div><div class="metric-value">{{ value }}</div></div>
+    {% endfor %}
+  </div>
+  {% if usage.cache %}<p class="muted small">{{ usage.cache }}</p>{% endif %}
+  {% if usage.rows %}
+  <div class="table-wrap"><table>
+    <thead><tr>{% for c in usage.columns %}<th>{{ c }}</th>{% endfor %}</tr></thead>
+    <tbody>{% for row in usage.rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+  </table></div>
+  {% endif %}
+  <p class="muted small">{{ usage.note }}</p>
+  <h3>What each agent did</h3>
+  {% for agent in agents if agent.state != "waiting" %}
+  <div data-key="log-{{ agent.number }}" class="box{{ ' peek' if agent.log_long else '' }} logbox"><strong>What the {{ agent.name }} did</strong>
+    {% if agent.log_long %}<pre class="code clip" tabindex="0">{{ agent.log }}</pre><button type="button" class="more-btn" aria-expanded="false">… show more</button>
+    {% else %}<pre class="code" tabindex="0">{{ agent.log }}</pre>{% endif %}
+  </div>
+  {% endfor %}
+{%- endmacro %}
+
+{%- if page != "before" %}
+{%- if data_state == "done" %}{% call panel(0) %}{{ data_body() }}{% endcall %}{% endif %}
+{%- for agent in agents if agent.state != "waiting" %}
+{%- call panel(agent.number) %}
+{%- if agent.state == "working" %}
+  <div class="section now" data-key="now">
+  <h2>{{ agent.name }} is working</h2>
+  <p>{{ DOING[agent.number - 1] }}</p>
+  <pre data-key="log" class="code log" tabindex="0">{{ agent.live_log }}</pre>
+  </div>
+{%- elif agent.state == "failed" %}{{ stopped() }}
+{%- endif %}
+{%- if agent.number == 4 %}
+  <p class="notice" id="charts-error" role="alert" hidden>The charts could not be loaded. Reload the page to try again.</p>
+{%- endif %}
+{%- if agent.state == "done" or (agent.number == 4) or (agent.state == "failed" and [tally|length, built, sections|length][agent.number - 1]) %}
+{{ [modeller_body, dbt_body, analyst_body, plotter_body][agent.number - 1]() }}
+{%- endif %}
+{%- endcall %}
+{%- endfor %}
+{%- if inspect_state == "done" %}{% call panel(5) %}{{ inspect_body() }}{% endcall %}{% endif %}
+{%- if page == "failed" and not failed %}{% call panel("x") %}{{ stopped() }}{% endcall %}{% endif %}
+{%- endif %}

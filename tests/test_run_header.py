@@ -1,8 +1,11 @@
 import json
+import re
 import sys
 from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
+
+from tests.test_run_page import page_html
 
 NAMES = ["Modeller", "dbt engineer", "Analyst", "Plotter"]
 
@@ -39,32 +42,34 @@ def _app(tmp_path, monkeypatch):
     return app
 
 
-def _log(app):
-    """Agent log panels only: lines start with HH:MM:SS, unlike the chronological stream."""
-    return [code.value for code in app.code if code.value.startswith("10:00:")]
+def _agent_log(app, number):
+    """One agent's log in the page's Inspect section."""
+    found = re.search(rf'data-key="log-{number}".*?<pre class="code[^"]*" tabindex="0">(.*?)</pre>', page_html(app), re.S)
+    return found[1]
 
 
-def test_header_shows_question_numbers_and_four_agent_boxes(tmp_path, monkeypatch):
+def _cards(app):
+    """State class and name of each agent card, in page order."""
+    html = page_html(app)
+    states = [s or "done" for s in re.findall(r'<article class="node ai(?: (\w+))?"', html)]
+    names = re.findall(r'Agent \d[^<]*</span> <strong>([^<]+)</strong>', html)
+    return list(zip(states, names))
+
+
+def test_header_shows_question_numbers_and_four_agent_cards(tmp_path, monkeypatch):
     app = _app(tmp_path, monkeypatch)
-    assert any(m.value == "#### Which stores perform best?" for m in app.markdown)
+    assert "<h2>Which stores perform best?</h2>" in page_html(app)
     assert {m.label for m in app.metric} >= {"Source files", "Model tables", "Run time"}
-    boxes = [m.value for m in app.markdown if "-badge[Agent " in m.value]
-    assert [name in box for name, box in zip(NAMES, boxes)] == [True] * 4
-    assert not any(b.label.startswith("Conceptual") for b in app.button)  # stage buttons are gone
-    assert not _log(app)
+    assert [name for _, name in _cards(app)] == NAMES
+    assert 'data-follow="4"' in page_html(app)  # no log is on screen until the visitor opens Inspect
+    assert not app.button or not any(b.label.startswith("Conceptual") for b in app.button)
 
 
-def test_agent_button_opens_its_log_and_switching_replaces_it(tmp_path, monkeypatch):
+def test_each_agent_has_its_own_log(tmp_path, monkeypatch):
     app = _app(tmp_path, monkeypatch)
-    app.button(key="agent_log_0").click().run(timeout=20)
-    assert not app.exception
-    logs = _log(app)
-    assert len(logs) == 1 and "Loaded 2 source files" in logs[0] and "Built 3" not in logs[0]
-    app.button(key="agent_log_1").click().run(timeout=20)
-    logs = _log(app)
-    assert len(logs) == 1 and "Built 3 model tables" in logs[0] and "Loaded 2" not in logs[0]
-    app.button(key="agent_log_1").click().run(timeout=20)
-    assert not _log(app)
+    first, second = _agent_log(app, 1), _agent_log(app, 2)
+    assert "Loaded 2 source files" in first and "Built 3" not in first
+    assert "Built 3 model tables" in second and "Loaded 2" not in second
 
 
 def _live_app(tmp_path, monkeypatch, *, settings):
@@ -89,29 +94,14 @@ def _live_app(tmp_path, monkeypatch, *, settings):
     return app.run(timeout=20)
 
 
-def _box_ids(app):
-    """Keys of the agent boxes, in page order (each box is a keyed container)."""
-    found = []
-
-    def walk(block):
-        for child in block.children.values():
-            if str(getattr(child, "key", None) or "").startswith("agent_box_"):
-                found.append(child.key)
-            if hasattr(child, "children"):
-                walk(child)
-    walk(app.main)
-    return found
-
-
-def test_live_run_marks_waiting_and_running_boxes_and_takes_models_from_manager(tmp_path, monkeypatch):
+def test_live_run_marks_waiting_and_working_cards_and_takes_models_from_manager(tmp_path, monkeypatch):
     from src.config import ReleaseSettings
 
     app = _live_app(tmp_path, monkeypatch, settings=ReleaseSettings())
     assert not app.exception
-    assert _box_ids(app) == ["agent_box_complete_0", "agent_box_running_1",
-                             "agent_box_pending_2", "agent_box_pending_3"]
-    details = [c.value for c in app.caption]
-    assert "Sonnet 4.6 · 10 s" in details  # the live record has no release_settings: names come from the manager
-    assert "Haiku 4.5" in details and not any("0 s" in d and "Haiku" in d for d in details)  # waiting: no "0 s"
-    assert any("Working" in h.proto.body and "Sonnet 4.6 · 18 s" in h.proto.body for h in app.get("html"))
+    assert _cards(app) == list(zip(["done", "working", "waiting", "waiting"], NAMES))
+    html = page_html(app)
+    assert "Sonnet 4.6 · 10 s" in html  # the live record has no release_settings: names come from the manager
+    assert "Haiku 4.5 · Waiting" in html and not re.search(r"Haiku 4.5 · \d+ s", html)
+    assert re.search(r'Sonnet 4.6 · <span class="secs" data-since="[^"]+">18</span> s · <b class="state">Working</b>', html)
     assert not app.metric  # headline numbers wait for a finished run

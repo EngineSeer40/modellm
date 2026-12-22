@@ -4,6 +4,7 @@ The page is built from `story.py` like the app. Fields are selected one by one: 
 so local paths, the session owner and settings cannot reach the output."""
 
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -24,10 +25,10 @@ from src.storage import DUCKDB_FILENAME
 from src.ui.model_diagram import model_diagram
 from src.ui.thumbnails import chart_thumbnail, model_thumbnail
 from src.ui.presentation import concise_numbers, format_chart
-from src.ui.progress import duration_label
+from src.ui.progress import duration_label, failure_message
 from src.ui.saved_run import load_saved_run
-from src.ui.story import (agent_groups, agent_log, analysis_sections, data_test_line, fact_notes, log_text,
-                          metrics, model_rows, source_files, story_cards, target_model)
+from src.ui.story import (accepted_work, agent_groups, agent_log, analysis_sections, data_test_line, fact_notes,
+                          log_text, metrics, model_rows, source_files, story_cards, target_model)
 
 ASSETS = Path(__file__).parent / "demo_assets"
 FILES = ("style.css", "app.js", "source-sans-OFL.txt")
@@ -41,6 +42,9 @@ RESULT_ROWS = 5
 SHORT_LINES = 3
 _KEYLIKE = re.compile(r"(^|_)(id|ids|code|key|uuid|guid)($|_)", re.I)
 _COORDINATE = re.compile(r"(^|_)(lat|latitude|lon|lng|long|longitude)($|_)", re.I)
+_RETRY = re.compile(r"\b(attempt|repair|retr)", re.I)
+# The workflow's closing error counts its repairs; the page shows no count. Inspect's app part keeps the full text.
+_REPAIR_COUNT = re.compile(r"(?<=dbt validation failed) after \d+ repairs?(?=:)")
 _PATHS = re.compile(r"(?<!\w)(?:/home|/Users|/tmp|/var|/mnt|/data)/[^\s'\"`]*")
 
 
@@ -82,6 +86,19 @@ def markdown(text) -> Markup:
             blocks.append(f"<p><strong>{inline(heading[1])}</strong></p>" if heading and len(lines) == 1
                           else f"<p>{text_html}</p>")
     return Markup("".join(blocks))
+
+
+def render(template: str, context: dict) -> str:
+    """One template of the page: "index.html.j2" for the export, or a part ("header", "question", "cards",
+    "sections", each ".html.j2") for the app."""
+    env = Environment(loader=FileSystemLoader(ASSETS), autoescape=select_autoescape(default=True, default_for_string=True))
+    env.filters["md"] = markdown
+    return env.get_template(template).render(**context)
+
+
+def _version(*texts: str) -> str:
+    """Changes when the content does: the page redraws a chart or diagram only then."""
+    return hashlib.sha1("".join(texts).encode("utf-8")).hexdigest()[:12]
 
 
 def _tokens(value) -> str:
@@ -221,6 +238,12 @@ def _varied(card: dict | None) -> bool:
     return bool(card) and len(set(card["rows"])) >= 2
 
 
+def _first_time(event: dict) -> bool:
+    """Whether a log line may stand on the page's surface, which never shows a retry or an attempt number."""
+    return event.get("kind") == "model_text" or (event.get("kind") not in ("repair", "failure")
+                                                 and not _RETRY.search(str(event.get("message", ""))))
+
+
 def _count(number: int, one: str, many: str) -> str:
     return one if number == 1 else many
 
@@ -240,18 +263,47 @@ def _chart_json(run_dir: Path, name) -> str | None:
         return None
 
 
-def build_context(state: dict) -> dict:
+def build_context(state: dict, database_allowed: bool | None = None) -> dict:
     """Only the fields the page shows, taken one by one from the record. Text from the record is scrubbed once,
-    here; table previews, result rows and chart data come from the demo's own data and are added afterwards."""
+    here; table previews, result rows and chart data come from the demo's own data and are added afterwards.
+
+    The record may be from any moment of a run. `database_allowed` False keeps the run's database closed; by
+    default it is opened once the run has ended or the Analyst has finished writing ("analytical interpretation"
+    done), because a reader before then can stop the run."""
+    status = state.get("status")
+    complete, ended = status == "complete", status in ("complete", "failed")
     cards = story_cards(state)
     events = state.get("events", [])
+    if database_allowed is None:
+        database_allowed = ended or any(e.get("stage") == "analytical interpretation" and e.get("kind") == "done"
+                                        for e in events)
+    planned, built, accepted, drawn = (complete or done for done in accepted_work(state))
+    if not planned:
+        cards = {**cards, "noticed": [], "assumed": [], "unsettled": []}
+        if status == "running":
+            cards["question"] = "Looking at the data..."
+    if "profiles" in state or complete:
+        data_state = "done"
+    elif not ended and any(e.get("stage") in ("loading data", "profiling data") for e in events):
+        data_state = "working"
+    else:
+        data_state = "waiting"
     results = state.get("analysis_results") or []
     agents = []
     for group in agent_groups(state):
         colour, mark = BADGES[group["status"]]
-        log = log_text(agent_log(events, group["stages"])) or "Nothing logged yet."
+        # A waiting agent's only possible event is the run's closing failure, which is not its own.
+        own_log = log_text(agent_log(events, group["stages"])) if group["state"] != "waiting" else ""
+        log = own_log or "Nothing logged yet."
+        since = next((e.get("time") for e in events if e.get("stage") in group["stages"]), None)
+        live = ""
+        if group["state"] == "working":
+            live = log_text(agent_log([e for e in events if _first_time(e)], group["stages"])) or "Nothing logged yet."
         agents.append({
+            "live_log": live,
+            "model": group["model"], "seconds": f"{group['seconds']:.0f}", "since": since,
             "number": group["number"], "name": group["name"], "colour": colour, "mark": mark,
+            "state": group["state"],
             "detail": " · ".join(p for p in (group["model"], f"{group['seconds']:.0f} s"
                                              if group["status"] != "pending" else "") if p),
             "log": log, "log_long": len(log.splitlines()) > SHORT_LINES,
@@ -260,17 +312,30 @@ def build_context(state: dict) -> dict:
     request = str(state.get("request", ""))
     short_request = _lines(request)
     run_metrics = metrics(state)
-    tests = data_test_line(state)
+    tests = data_test_line(state) if built else None
     sections = []
-    for section in analysis_sections(state):
-        sections.append({"title": section["title"], "question": section["question"], "results": [
+    for section in analysis_sections(state) if accepted else []:
+        first = section["results"][0]["analysis"]
+        sections.append({"key": f"section-{first.get('concept_id', first['title'])}",
+                         "title": section["title"], "question": section["question"], "results": [
             {"index": r["index"], "skipped": [a["title"] for a in r["skipped"]],
              "charts": [{"title": c["title"], "show_title": c["show_title"], "file": c["file"]} for c in r["charts"]],
              "calculation": [(k.replace("_", " ").capitalize(), concise_numbers(v)) for k, v in r["calculation"].items()],
              "sql": (results[r["index"]].get("executed_sql") if r["index"] < len(results) else None) or ""}
             for r in section["results"]]})
     noticed = [len(cards["noticed"]), len(cards["assumed"]), len(cards["unsettled"])]
+    questions = sum(len(s["results"]) for s in sections)
+    failed = next((a["number"] for a in agents if a["state"] == "failed"), None)
+    # The section the page shows until the visitor picks a card.
+    working = next((a["number"] for a in agents if a["state"] == "working"), None)
+    reached = [a["number"] for a in agents if a["state"] != "waiting"]
+    follow = 4 if complete else (failed or "x") if status == "failed" else working or (reached[-1] if reached else "")
     context = scrub({
+        "page": status or "before", "data_state": data_state,
+        "inspect_state": "done" if ended else "waiting",
+        "follow": follow, "failed": failed, "run": state.get("run_id") or "",
+        "failure_message": failure_message(state) if status == "failed" else "",
+        "error": _REPAIR_COUNT.sub("", str(state.get("error") or "")) if status == "failed" else "",
         "title": TITLE, "pitch": PITCH, "github": GITHUB, "date": _run_date(state),
         "question": cards["question"] or "A saved run", "request": request, "short_request": short_request,
         "request_long": len(short_request.splitlines()) > SHORT_LINES,
@@ -283,39 +348,41 @@ def build_context(state: dict) -> dict:
                     ("Couldn't settle", cards["unsettled"], "open")],
         "tally": [(noticed[0], _count(noticed[0], "thing noticed", "things noticed")),
                   (noticed[1], _count(noticed[1], "assumption made", "assumptions made")),
-                  (noticed[2], _count(noticed[2], "question left open", "questions left open"))],
+                  (noticed[2], _count(noticed[2], "question left open", "questions left open"))] if planned else [],
         "has_model": bool(target_model(state).get("facts") or target_model(state).get("dimensions")),
         "model_rows": model_rows(state),
         "facts": fact_notes(state), "test_line": tests,
         "built": f"Builds it: {len(state.get('model_names', []))} tables"
-                 + (f", {tests['passed']} / {tests['total']} tests" if tests else ""),
-        "dbt_explanation": state.get("dbt_explanation") or "",
+                 + (f", {tests['passed']} / {tests['total']} tests" if tests else "") if built else "",
+        "dbt_explanation": (state.get("dbt_explanation") or "") if built else "",
         "sections": sections,
-        "questions": f"Answers {sum(len(s['results']) for s in sections)} "
-                     + _count(sum(len(s["results"]) for s in sections), "question", "questions") + " in SQL",
+        "questions": f"Answers {questions} {_count(questions, 'question', 'questions')} in SQL" if accepted else "",
         "run_time": run_metrics["Run time"], "run_cost": run_metrics["Model cost"],
         "trace_url": trace if trace.startswith("https://") else None,
         "usage": _usage(state),
     })
-    run_dir = Path(state["run_dir"])
-    database = run_dir / DUCKDB_FILENAME
+    run_dir = Path(state["run_dir"]) if state.get("run_dir") else None  # absent just after Start
+    database = run_dir / DUCKDB_FILENAME if run_dir and database_allowed else None
     for f in context["files"]:
-        f["preview"] = _table_preview(database, f["name"], f["total"])
+        f["preview"] = (_table_preview(database, f["name"], f["total"]) if database else
+                        {"message": "Rows are not shown while the run is still using its database."})
         f["more"] = len(f["preview"].get("rows", [])) > 2 or bool(f["profile"])
     context["chart_files"], context["plots"], context["analyst_card"] = {}, [], None
     first_readable = None  # the card shows the first result whose rows differ; failing that, the first readable one
     for number, section in enumerate(context["sections"]):
         charts = [chart for result in section["results"] for chart in result["charts"]]
         for position, chart in enumerate(charts):
-            data = _chart_json(run_dir, chart.pop("file"))
+            name = chart.pop("file")
+            data = _chart_json(run_dir, name) if run_dir else None
             chart["src"] = None
             if data is not None:
                 chart["src"] = f"chart-{number}-{position}.json"
+                chart["v"] = _version(data)
                 context["chart_files"][chart["src"]] = data
                 context["plots"].append(Markup(chart_thumbnail(json.loads(data))))
         for result in section["results"]:
             record = results[result["index"]] if result["index"] < len(results) else {}
-            frame = _read_result(database, record)
+            frame = _read_result(database, record) if database else None
             result["table"] = scrub(_result_table(frame, record.get("rows"))) if frame is not None else None
             if frame is not None and not _varied(context["analyst_card"]):
                 analyses = (state.get("analysis") or {}).get("analyses") or []
@@ -328,11 +395,15 @@ def build_context(state: dict) -> dict:
         context["analyst_card"] = first_readable
     context["plots_more"] = max(len(context["plots"]) - 3, 0)
     context["plots"] = context["plots"][:3]
-    context["charts_drawn"] = len(context["chart_files"])
+    context["drawn_sections"] = context["sections"] if complete else [
+        s for s in context["sections"] if any(r["charts"] or r["skipped"] for r in s["results"])]
+    context["chart_count"] = charts = len(context["chart_files"])
+    context["draws"] = f"Draws {charts} {_count(charts, 'chart', 'charts')}" if charts or drawn else ""
     target, schemas = target_model(state), state.get("model_schemas", {})
-    context["model_svg"] = Markup(model_thumbnail(scrub(target)))
+    context["model_svg"] = Markup(model_thumbnail(scrub(target))) if built else ""
     context["diagrams"] = {mode: scrub(model_diagram(target, schemas, dark=mode == "dark")) for mode in ("dark", "light")} \
         if context["has_model"] else {}
+    context["diagram_v"] = _version(*context["diagrams"].values())
     return context
 
 
@@ -341,10 +412,8 @@ def _export(run: str | Path, output: str | Path) -> tuple[Path, list[str], list[
     state = load_saved_run(run)
     if state.get("status") != "complete":
         raise ValueError(f"Only a complete run can be exported as a demo; this run is {state.get('status')!r}")
-    env = Environment(loader=FileSystemLoader(ASSETS), autoescape=select_autoescape(default=True, default_for_string=True))
-    env.filters["md"] = markdown
     context = build_context(state)
-    html = env.get_template("index.html.j2").render(**context)
+    html = render("index.html.j2", context)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     for old in (*output.glob("chart-*.json"), *output.glob("diagram-*.html")):  # an earlier demo's files, nothing else

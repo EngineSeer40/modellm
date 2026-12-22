@@ -1,8 +1,8 @@
 """Streamlit composition and request handling."""
 
-import base64
 import json
 import secrets
+from html import escape
 from pathlib import Path
 
 import streamlit as st
@@ -17,27 +17,137 @@ from src.config import ReleaseSettings
 from src.execution import RunManager
 from src.run import RunState
 
-from .live import render_agent_strip
+from .run_page import VIEW_ATTRIBUTE, cached_page_data, mount, palette
 from .saved_run import load_saved_run
-from .story import metrics, story_cards
-from .views import (
-    render_analysis,
-    render_data,
-    render_model,
-    render_noticed,
-    render_outcome,
-    render_why,
-    render_inspect,
-    render_usage,
-)
+from .views import render_inspect
 
-DATA_TAB = "1 · Data"
-SURFACES = ("Run", DATA_TAB, "2 · What the agent noticed", "3 · The model",
-            "4 · Why it's built this way", "5 · Analysis", "Inspect")
+FORM_HEADING = "Add data and describe what you are looking for"
+UPLOAD_TYPES = ("csv", "parquet", "json", "jsonl", "ndjson")
 DEMO_DATASETS = {
-    "survey": (SAMPLE_SURVEY_FILES, SAMPLE_SURVEY),
     "churn": (SAMPLE_CHURN_FILES, SAMPLE_CHURN),
+    "survey": (SAMPLE_SURVEY_FILES, SAMPLE_SURVEY),
 }
+
+# The form, drawn as part of the demo's page: its box, type and colours. The colours are the page's variables.
+FORM_STYLES = """
+.st-key-ff_form { color: var(--text); }
+.st-key-ff_box, .st-key-ff_form [data-testid="stExpander"] details {
+  border: 1px solid var(--border); border-radius: 0.5rem;
+}
+.st-key-ff_box { padding: 1rem; }
+/* The expander is "Failure diagnostics", after a run that could not start. */
+.st-key-ff_form [data-testid="stExpander"] summary { padding: 1rem; background: none; border: 0; }
+.st-key-ff_form [data-testid="stExpander"] details[open] > summary { padding-bottom: 0.2rem; }
+.st-key-ff_form [data-testid="stExpander"] summary p { font-size: 1.5rem; font-weight: 700; line-height: 1.3; }
+.st-key-ff_form [data-testid="stExpander"] summary:hover p { color: var(--accent); }
+.st-key-ff_form [data-testid="stExpanderDetails"] { padding: 0 1rem 1rem; }
+.st-key-ff_form [data-testid="stExpanderDetails"] > [data-testid="stVerticalBlock"] { gap: 0; }
+.st-key-ff_form h2.ff-heading {
+  font: 700 1.5rem/1.3 "Source Sans", sans-serif; margin: 0 0 0.2rem; padding: 0; color: var(--text);
+}
+/* Two columns in one grid row: the three buttons take exactly the height of the question box. */
+.st-key-ff_grid { display: grid; grid-template-columns: clamp(6rem, 9%, 7.5rem) minmax(0, 1fr); column-gap: 0.75rem; }
+.st-key-ff_grid > div { display: flex; flex-direction: column; min-width: 0; width: 100%; align-self: stretch !important; }
+.st-key-ff_data, .st-key-ff_ask { flex: 1; width: 100%; }
+.st-key-ff_form .ff-label { font-size: 1rem; font-weight: 600; line-height: 1.5; padding: 0.35rem 0; }
+.st-key-ff_data > div:has(> .st-key-ff_sources) { flex: 1; display: flex; flex-direction: column; }
+.st-key-ff_sources { flex: 1; display: grid !important; grid-template-rows: repeat(3, minmax(0, 1fr)); gap: 0.5rem; }
+.st-key-ff_sources > div, .st-key-ff_sources .stButton, .st-key-ff_sources .stButton > div,
+.st-key-ff_sources [data-testid="stFileUploader"], .st-key-ff_sources [data-testid="stFileUploaderDropzone"],
+.st-key-ff_sources [data-testid="stFileUploaderDropzone"] > span {
+  width: 100% !important; height: 100%; min-height: 0; margin: 0;
+}
+.st-key-ff_sources > div { position: relative; }
+.st-key-ff_sources [data-testid="stFileUploaderDropzone"] { display: block; padding: 0; background: none; border: 0; }
+.st-key-ff_sources [data-testid="stFileUploaderDropzone"] > :not(span):not(button),
+.st-key-ff_sources [data-testid="stFileUploaderDropzoneInstructions"] { display: none; }
+.st-key-ff_sources button {
+  --hue: var(--blue); width: 100%; height: 100%; min-height: 0; padding: 0.25rem 0.4rem; position: relative;
+  --tint: var(--blue-bg); color: var(--hue); border-radius: 0.5rem;
+  background: color-mix(in srgb, var(--tint) 33%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--hue) 50%, transparent);
+}
+.st-key-ff_sources button p, .st-key-ff_sources [data-testid="stFileUploaderDropzone"] button::after {
+  font-size: 0.9rem; font-weight: 600; line-height: 1.3; text-align: center; white-space: normal;
+}
+.st-key-ff_sources [data-testid="stFileUploaderDropzone"] button { --hue: var(--green); --tint: var(--green-bg); font-size: 0; }
+.st-key-ff_sources [data-testid="stFileUploaderDropzone"] button > * { display: none; }
+.st-key-ff_sources [data-testid="stFileUploaderDropzone"] button::after { content: "Upload data"; }
+.st-key-ff_sources button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--tint) 65%, var(--bg)); border-color: var(--hue); color: var(--hue);
+}
+.st-key-ff_sources button:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; box-shadow: none; }
+.st-key-ff_sources button:disabled { opacity: 0.5; }
+/* The chosen demo: a full-strength ring and a tick in the corner, neither of which moves the label. */
+.st-key-ff_sources [class*="_demo_chosen"] button { border-color: var(--hue); box-shadow: 0 0 0 1px var(--hue); }
+.st-key-ff_sources [class*="_demo_chosen"] button::after {
+  content: "✓"; position: absolute; top: 0.3rem; right: 0.45rem; font: 400 0.83rem/1 "Source Sans", sans-serif;
+}
+/* The question box. */
+.st-key-ff_ask [data-testid="stTextAreaRootElement"] {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 0.5rem;
+}
+.st-key-ff_ask [data-testid="stTextAreaRootElement"]:focus-within { border-color: var(--link); }
+.st-key-ff_ask textarea {
+  font: 1.2rem/1.5 "Source Sans", sans-serif !important; color: var(--text); padding: 0.6rem 0.75rem !important;
+  background: transparent;
+}
+.st-key-ff_ask textarea::placeholder { color: var(--muted); }
+/* Start under the question box, in the type of the demo's primary button; the limits beside it. */
+.st-key-ff_start button p { font-size: 1rem; font-weight: 400; line-height: 1.5; }
+.st-key-ff_start { margin-top: 0.75rem; padding-left: calc(clamp(6rem, 9%, 7.5rem) + 0.75rem); column-gap: 1rem; row-gap: 0.5rem; }
+.st-key-ff_start > div { width: auto !important; flex: 0 0 auto; }
+.st-key-ff_start > div:has(.ff-limits) { flex: 1 1 18rem; min-width: 0; }
+.st-key-ff_form .ff-limits { margin: 0; font-size: 0.85rem; line-height: 1.4; color: var(--muted); }
+.st-key-ff_form .ff-notice.ff-too-big:empty { display: none; }
+.st-key-ff_form .ff-notice { margin-top: 0.75rem; border-radius: 0.5rem; padding: 0.75rem 1rem; background: var(--red-bg); }
+@media (max-width: 700px) {
+  .st-key-ff_grid { grid-template-columns: minmax(0, 1fr); }
+  .st-key-ff_sources { flex: none; grid-template-rows: 3.5rem; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .st-key-ff_sources [class*="_demo_chosen"] button::after { top: 0.15rem; right: 0.25rem; }
+  .st-key-ff_ask { margin-top: 0.5rem; }
+  .st-key-ff_start { padding-left: 0; }
+}
+"""
+
+# Only the browser knows of a file over the upload limit: the uploader refuses it there and sends nothing. This reads
+# the refused names off the uploader's file chips, names them in the notice and takes the chips away again, which
+# brings back the upload button. The next choice, a demo or Start clears the notice.
+REFUSED_UPLOADS_SCRIPT = """
+<script>
+if (!window.ffRefused) {
+  const names = window.ffRefused = {large: new Set(), failed: new Set()};
+  const zone = ".st-key-ff_sources [data-testid=stFileUploaderDropzone]";
+  const clear = () => { names.large.clear(); names.failed.clear(); show(); };
+  const show = () => {
+    const notice = document.querySelector(".st-key-ff_form .ff-too-big");
+    if (!notice) return;
+    const large = [...names.large], failed = [...names.failed];
+    const text = [
+      large.length && `Not added: ${large.join(", ")}. ${large.length > 1 ? "Each" : "It"} is larger than the LIMIT MB limit.`,
+      failed.length && `Not added: ${failed.join(", ")}. The upload failed.`,
+    ].filter(Boolean).join(" ");
+    if (notice.textContent !== text) notice.textContent = text;
+  };
+  const chosen = event => { if (event.target.closest?.(zone)) clear(); };
+  document.addEventListener("change", chosen, true);
+  document.addEventListener("drop", chosen, true);
+  document.addEventListener("click", event => {
+    if (event.target.closest?.(".st-key-ff_sources button, .st-key-ff_start button") && !event.target.closest(zone)) clear();
+  }, true);
+  new MutationObserver(() => {
+    for (const chip of document.querySelectorAll(`${zone} [data-testid=stFileChip][aria-invalid=true]`)) {
+      const name = chip.querySelector("[data-testid=stFileChipName]").title;
+      // The uploader's own words for its size check.
+      const large = /or smaller/.test(chip.getAttribute("aria-label") + chip.textContent);
+      (large ? names.large : names.failed).add(name);
+      chip.querySelector("[data-testid=stFileChipDeleteBtn] button").click();
+    }
+    show();
+  }).observe(document.body, {childList: true, subtree: true});
+}
+</script>
+"""
 
 
 @st.cache_resource
@@ -58,14 +168,14 @@ def _collect_run():
     if not job:
         return st.session_state.get("result")
     try:
-        job["current"] = json.loads(job["workspace"].result_path.read_text())
+        text = job["workspace"].result_path.read_text()
+        if text != job.get("text"):
+            job["current"], job["text"] = json.loads(text), text
     except (OSError, ValueError):
         pass
     if job["future"].done():
         try:
             st.session_state["result"] = job["future"].result()
-            if st.session_state["result"].get("status") == "complete":
-                st.session_state["_next_surface"] = DATA_TAB
         except Exception as exc:
             st.session_state["ui_run_error"] = f"{type(exc).__name__}: {exc}"
         finally:
@@ -78,160 +188,144 @@ def _insert_demo_data(demo: str):
     """Replace the draft with one complete demo; never merge demo selections."""
     filenames, request = DEMO_DATASETS[demo]
     samples = Path(__file__).resolve().parents[2] / "samples" / demo
-    uploads = {name: (samples / name).read_bytes() for name in filenames}
-    st.session_state["_pending_demo_uploads"] = uploads
+    st.session_state["_files"] = {name: (samples / name).read_bytes() for name in filenames}
+    st.session_state["_demo"] = demo
     st.session_state["run_request"] = request.strip()
-    # The native uploader is read-only in session state. A new key clears old uploads.
-    st.session_state["_upload_version"] = st.session_state.get("_upload_version", 0) + 1
 
 
-def _populate_demo_uploads(uploader_key):
-    """Select trusted bundled files through the native uploader's browser input.
-
-    Streamlit forbids setting file-uploader state from Python. This small browser
-    bridge uses File/DataTransfer and the normal upload event, so Streamlit owns
-    the file chips, removal, uploaded bytes and validation. No private SDK APIs.
-    """
-    uploads = st.session_state.pop("_pending_demo_uploads", None)
-    if uploads is None:
-        return
-    payload = json.dumps(
-        [
-            {"name": name, "data": base64.b64encode(data).decode("ascii")}
-            for name, data in uploads.items()
-        ]
-    ).replace("<", "\\u003c")
-    # Only our explicit bundled sample files are embedded in executable HTML.
-    st.html(
-        f"""<script>
-      (async () => {{
-        const selector = '.st-key-{uploader_key} input[type="file"]';
-        let input;
-        for (let attempt = 0; attempt < 100; attempt++) {{
-          input = document.querySelector(selector);
-          if (input) break;
-          await new Promise(resolve => setTimeout(resolve, 50));
-        }}
-        if (!input || !input.isConnected || input.dataset.demoInserted) return;
-        input.dataset.demoInserted = 'true';
-        const transfer = new DataTransfer();
-        for (const file of {payload}) {{
-          const bytes = Uint8Array.from(atob(file.data), c => c.charCodeAt(0));
-          transfer.items.add(new File([bytes], file.name,
-            {{type: file.name.endsWith('.json') ? 'application/json' : 'text/csv'}}));
-        }}
-        input.files = transfer.files;
-        input.dispatchEvent(new Event('change', {{bubbles: true}}));
-      }})();
-    </script>""",
-        unsafe_allow_javascript=True,
-    )
+def _chosen_files() -> dict:
+    """The files the next run is sent, by name, in order. The app keeps the list: Python cannot take one file
+    out of the native uploader."""
+    return st.session_state.setdefault("_files", {})
 
 
-def render_run_header():
-    """Question box, headline numbers (finished runs) and agent strip for the live job or the latest result."""
+def _absorb_uploads(uploader_key):
+    """Move what the uploader holds into the app's list, then start an empty uploader. A file of the same name
+    replaces the earlier one."""
+    added = st.session_state.get(uploader_key) or []
+    if added:
+        kept = {f.name: f.getvalue() for f in added if f.name.rsplit(".", 1)[-1].lower() in UPLOAD_TYPES}
+        st.session_state["_refused"] = [f.name for f in added if f.name not in kept]
+        if kept:
+            _chosen_files().update(kept)
+            st.session_state.pop("_demo", None)
+        st.session_state["_upload_version"] = st.session_state.get("_upload_version", 0) + 1
+
+
+def _remove_file(name: str):
+    _chosen_files().pop(name, None)
+    if not _chosen_files():
+        st.session_state.pop("_demo", None)
+
+
+def _remove_from_card():
+    """The × in the "Your data" card. The card is in a fragment; the form outside it has to be drawn again too."""
+    _remove_file(st.session_state["ff_run"].remove)
+    st.session_state["_removed"] = True
+
+
+def _render_part(name: str):
+    """One of the shared page's components, drawn from the live record, else the latest result, else no run."""
+    if st.session_state.pop("_removed", False):
+        st.rerun()
     job = st.session_state.get("_run_job")
-    state = job["current"] if job else st.session_state.get("result")
-    if not state:
-        return
-    state = {"request": st.session_state.get("run_request") or "", **state}
-    if job and "release_settings" not in state:
-        # The live record gains its settings snapshot only at the end; the manager holds the same settings.
-        state["release_settings"] = run_manager().settings.snapshot()
-    with st.container(border=True):
-        st.markdown(f"#### {story_cards(state)['question'] or 'Your question'}")
-        with st.expander("Full request as written"):
-            st.text(state["request"])
-    if state.get("status") in {"complete", "failed"}:
-        for column, (label, value) in zip(st.columns(6), metrics(state).items()):
-            column.metric(label, value or "Unavailable")
-    render_agent_strip(state)
+    if job:
+        _collect_run()
+        source = job.get("text") or job["current"]
+    else:
+        source = st.session_state.get("result")
+    chosen = None
+    if source is None:
+        chosen = list(_chosen_files())
+        source = "before " + json.dumps(chosen)
+
+    def state():
+        if chosen is not None:
+            return {"release_settings": run_manager().settings.snapshot(), "chosen": chosen}
+        record = job["current"] if job else st.session_state["result"]
+        record = {**record, "request": record.get("request") or st.session_state.get("_request") or ""}
+        if job and "release_settings" not in record:
+            # The live record gains its settings snapshot only at the end; the manager holds the same settings.
+            record["release_settings"] = run_manager().settings.snapshot()
+        return record
+
+    mount(name, cached_page_data(source, state), on_remove=_remove_from_card)
 
 
-def render_run(state: RunState | None, *, saved=False):
-    if saved:
-        render_outcome(state)
-        st.caption("This is a saved run. Model execution is disabled.")
-        return
-    _collect_run()
-    busy = "_run_job" in st.session_state
+def render_form():
+    """The upload and question form, shown only while there is no run and no result."""
     manager = run_manager()
-    st.header("Add data and describe what you are looking for")
-    # st.caption(
-    #     "Uploads are deleted after a run. Other private artifacts expire within 24 hours and may disappear on a service restart."
-    # )
     if not _live_access(manager.settings):
         return
-    st.html(
-        '<div>1. <span style="color: #7dd3fc">Upload</span> 2–6 related datasets and describe what you would like FactFlow to analyse<br>'
-        '2. OR load a <span style="color: #fb923c">demo data</span> set<br>'
-        '3. Press <span style="color: #f87171">Start Modelling</span><br>'
-        "4. When finished, you can view the transformed data and visualisation plots with the tabs above.<br><br>"
-        "Along the way, follow the four agents above and open what each one did.</div>",
-    )
-    # Keep these widgets mounted in the Run tab on every app rerun. Drafts
-    # commit when edited, rather than remaining unsubmitted form values.
+    with st.container(key="ff_box", gap=None):
+        st.html(f'<h2 class="ff-heading">{FORM_HEADING}</h2>')
+        _form_body(manager)
+
+
+def _limits_line(limits) -> str:
+    parts = ["CSV, Parquet, JSON, JSONL or NDJSON", "2 to 6 files"]
+    if limits.max_source_rows is not None:
+        parts.append(f"{limits.max_source_rows:,} rows per file")
+    if limits.max_source_columns is not None:
+        parts.append(f"{limits.max_source_columns:,} columns per file")
+    if limits.max_file_bytes is not None:
+        parts.append(f"{limits.max_file_bytes / 1024**2:g} MB per file")
+    if limits.max_upload_bytes is not None:
+        parts.append(f"{limits.max_upload_bytes / 1024**2:g} MB total")
+    return " · ".join(parts) + ". Oversized files are rejected, never sampled."
+
+
+def _notice(text: str):
+    st.html(f'<div class="ff-notice" role="alert">{escape(text)}</div>')
+
+
+def _form_body(manager):
+    # Drafts commit when edited, rather than remaining unsubmitted form values. A run that could not start brings
+    # the form back with the question it was sent.
     if "run_request" not in st.session_state:
-        st.session_state["run_request"] = (state or {}).get("request", "")
-    with st.container(border=True):
-        uploader_key = f"run_uploads_{st.session_state.get('_upload_version', 0)}"
-        with st.container(gap="xxsmall", key="dataset_picker"):
-            st.markdown("Related datasets")
-            with st.container(horizontal=True, gap=None, vertical_alignment="bottom"):
-                with st.container(
-                    horizontal=True, gap="xxsmall", width="content", key="demo_picker"
-                ):
-                    for demo in DEMO_DATASETS:
-                        st.button(
-                            f"Add {demo.title()} Demo",
-                            key=f"insert_{demo}_demo",
-                            on_click=_insert_demo_data,
-                            args=(demo,),
-                            disabled=busy,
-                            wrap=True,
-                        )
-                files = st.file_uploader(
-                    "Related datasets",
-                    type=["csv", "parquet", "json", "jsonl", "ndjson"],
+        st.session_state["run_request"] = st.session_state.get("_request", "")
+    with st.container(key="ff_grid", gap=None):
+        with st.container(key="ff_data", gap=None):
+            st.html('<div class="ff-label">Data</div>')
+            with st.container(key="ff_sources", gap=None):
+                for demo in DEMO_DATASETS:
+                    st.button(
+                        f"Add {demo.title()} Demo",
+                        # The key carries the mark of the chosen demo to the style sheet.
+                        key=f"insert_{demo}_demo" + ("_chosen" if st.session_state.get("_demo") == demo else ""),
+                        on_click=_insert_demo_data,
+                        args=(demo,),
+                        wrap=True,
+                        width="stretch",
+                    )
+                uploader_key = f"run_uploads_{st.session_state.get('_upload_version', 0)}"
+                st.file_uploader(
+                    "Upload data",
                     accept_multiple_files=True,
                     key=uploader_key,
-                    disabled=busy,
+                    on_change=_absorb_uploads,
+                    args=(uploader_key,),
                     label_visibility="collapsed",
                 )
-        limits = manager.settings
-        row_limit = (
-            f"{limits.max_source_rows:,} rows per file"
-            if limits.max_source_rows is not None
-            else "No configured row limit"
-        )
-        upload_limits = [row_limit]
-        if limits.max_source_columns is not None:
-            upload_limits.append(f"{limits.max_source_columns:,} columns per file")
-        if limits.max_file_bytes is not None:
-            upload_limits.append(f"{limits.max_file_bytes / 1024**2:g} MB per file")
-        if limits.max_upload_bytes is not None:
-            upload_limits.append(f"{limits.max_upload_bytes / 1024**2:g} MB total")
-        st.caption(
-            "Upload limits: "
-            + " · ".join(upload_limits)
-            + ". Row limits are checked during loading; oversized files are rejected, never sampled."
-        )
-        _populate_demo_uploads(uploader_key)
-        uploads = [(file.name, file.getvalue()) for file in files]
-        request = st.text_area(
-            "What would you like to understand?",
-            value=None,
-            key="run_request",
-            disabled=busy,
-            height=360,
-            placeholder="Describe the question, the comparisons you need and any business rules to apply.",
-        )
-        submitted = st.button("Start Modelling", type="primary", disabled=busy)
+        with st.container(key="ff_ask", gap=None):
+            st.html('<div class="ff-label">What would you like to understand?</div>')
+            request = st.text_area(
+                "What would you like to understand?",
+                value=None,
+                key="run_request",
+                height=344,
+                placeholder="Describe the question, the comparisons you need and any business rules to apply.",
+                label_visibility="collapsed",
+            )
+    with st.container(key="ff_start", horizontal=True, gap=None, vertical_alignment="center"):
+        submitted = st.button("Start Modelling", type="primary")
+        st.html(f'<p class="ff-limits">{_limits_line(manager.settings)}</p>')
     if submitted:
-        if not request.strip():
-            st.error("Describe the business question you want to answer.")
+        uploads = list(_chosen_files().items())
+        if not (request or "").strip():
+            _notice("Describe the business question you want to answer.")
         elif not 2 <= len(uploads) <= 6:
-            st.error("Upload between 2 and 6 related datasets.")
+            _notice("Upload between 2 and 6 related datasets.")
         else:
             try:
                 owner = st.session_state.setdefault(
@@ -240,25 +334,23 @@ def render_run(state: RunState | None, *, saved=False):
                 job = manager.submit(uploads, request, owner)
                 st.session_state.pop("ui_run_error", None)
                 st.session_state["_run_job"] = job
+                st.session_state["_request"] = request
+                st.session_state["_turn"] = st.session_state.get("_turn", 0) + 1
             except (ValueError, OSError) as exc:
-                st.error(str(exc))
+                _notice(str(exc))
                 return
             st.rerun()
+    refused = st.session_state.pop("_refused", None)
+    if refused:
+        _notice(f"Not added: {', '.join(refused)}. Use CSV, Parquet, JSON, JSONL or NDJSON files.")
+    # The uploader's own size check: its message is hidden inside the button, so this notice names the file.
+    st.html('<div class="ff-notice ff-too-big" role="alert"></div>'
+            + REFUSED_UPLOADS_SCRIPT.replace("LIMIT", str(st.get_option("server.maxUploadSize"))),
+            unsafe_allow_javascript=True)
     if st.session_state.get("ui_run_error"):
-        st.error("The run could not start. Your request and uploads are retained.")
+        _notice("The run could not start. Your request and uploads are retained.")
         with st.expander("Failure diagnostics"):
             st.code(st.session_state["ui_run_error"], language=None)
-    if state and not busy:
-        st.divider()
-        st.subheader("Latest run")
-        render_outcome(state)
-        if state["status"] == "complete":
-            if st.button("Open dashboard", type="primary"):
-                st.session_state["_next_surface"] = DATA_TAB
-                st.rerun()
-        if state["status"] == "failed":
-            with st.expander("Reported model usage and cost"):
-                render_usage(state)
 
 
 def render_app(*, saved_run=None):
@@ -272,13 +364,53 @@ def render_app(*, saved_run=None):
                 st.error(f"Could not open saved run: {exc}")
                 return
             st.session_state["_saved_run_source"] = saved_run
-            st.session_state["_next_surface"] = DATA_TAB
-    st.html("""
+    styles = """
         <style>
           /* Streamlit 1.65 widget styles set their own fonts; override the text elements. */
-          /* App title (st.title). */
-          [data-testid="stHeading"] h1 {
-            font-size: 3rem !important;
+          /* The shared page brings its own spacing: the components reach the window's edges and touch each other. */
+          [data-testid="stMainBlockContainer"] {
+            padding: 0 !important;
+            max-width: none !important;
+          }
+          [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] {
+            gap: 0;
+          }
+          /* The app's own elements keep the page's side padding. */
+          .st-key-ff_form, .st-key-ff_inspect {
+            padding: 0 1rem;
+          }
+          @media (min-width: 864px) {
+            .st-key-ff_form, .st-key-ff_inspect {
+              padding: 0 5rem;
+            }
+          }
+          /* The app's part of Inspect is on screen only with the page's Inspect section. */
+          [data-testid="stLayoutWrapper"]:has(> .st-key-ff_inspect) {
+            display: none;
+          }
+          .stApp:has([VIEW="panel-5"]) [data-testid="stLayoutWrapper"]:has(> .st-key-ff_inspect) {
+            display: flex;
+          }
+          .st-key-ff_inspect {
+            padding-bottom: 1rem;
+          }
+          /* Inline code in the app's own part, at the size of the page's small text. */
+          .st-key-ff_inspect code {
+            font-size: 0.87rem;
+          }
+          /* Streamlit's header lies over the page's own: only its menu takes the pointer. */
+          [data-testid="stHeader"] {
+            background: transparent;
+            pointer-events: none;
+          }
+          [data-testid="stHeader"] button {
+            pointer-events: auto;
+          }
+          /* On a phone the menu moves into the corner, clear of the page's GitHub link. */
+          @media (max-width: 700px) {
+            [data-testid="stHeader"] button {
+              transform: translate(8px, -15px);
+            }
           }
           /* Section headings and the tagline (st.header), sized independently. */
           [data-testid="stHeading"] h2 {
@@ -288,80 +420,6 @@ def render_app(*, saved_run=None):
           [data-testid="stCaptionContainer"] p {
             font-size: 1rem !important;
             color: light-dark(#4b5563, #dedede) !important;
-          }
-          [data-testid="stTextArea"] textarea {
-            font-size: 1rem !important;
-          }
-          [data-testid="stTextArea"] textarea::placeholder {
-            font-size: inherit !important;
-          }
-          [data-testid="stTabs"] [data-testid="stTab"],
-          [data-testid="stTabs"] [data-testid="stTab"] p {
-            font-size: 1.15rem !important;
-          }
-          [data-testid="stFileUploader"] [data-testid="stWidgetLabel"] p,
-          [data-testid="stTextArea"] [data-testid="stWidgetLabel"] p {
-            font-size: 1rem !important; /* 18px */
-            color: light-dark(#4b5563, #dedede) !important;
-          }
-          /* Join the sample action to the native upload field as one control. */
-          .st-key-dataset_picker .st-key-demo_picker {
-            min-height: 3.25rem;
-            padding: 0.375rem;
-            display: flex;
-            align-items: center;
-            box-sizing: border-box;
-            background: light-dark(#f0f2f6, #262730);
-            border-right: 1px solid light-dark(#d6d8dc, #41444c);
-            border-radius: 0.5rem 0 0 0.5rem;
-          }
-          /* Keep the Browse files button styling off uploaded-file chip controls. */
-          .st-key-dataset_picker .st-key-demo_picker button,
-          .st-key-dataset_picker [data-testid="stFileUploaderDropzone"] button[data-testid="baseButton-secondary"] {
-            width: 6.6rem;
-            height: 2.5rem;
-            min-height: 2.5rem;
-            box-sizing: border-box;
-          }
-          .st-key-dataset_picker .st-key-demo_picker button {
-            padding: 0.25rem 0.375rem;
-          }
-          .st-key-dataset_picker .st-key-demo_picker button:hover:not(:disabled) {
-            background-color: #fb923c;
-            border-color: #fb923c;
-            color: #111827;
-          }
-          .st-key-dataset_picker [data-testid="stFileUploaderDropzone"] button[data-testid="baseButton-secondary"]:hover:not(:disabled) {
-            background-color: #7dd3fc;
-            border-color: #7dd3fc;
-            color: #111827;
-          }
-          .st-key-dataset_picker [data-testid="stFileChipDeleteBtn"] button:hover:not(:disabled) {
-            color: #7dd3fc !important;
-            background-color: transparent !important;
-            box-shadow: none !important;
-          }
-          .st-key-dataset_picker .st-key-demo_picker button p {
-            font-size: 0.8125rem;
-            line-height: 1.15;
-          }
-          .st-key-dataset_picker [data-testid="stFileUploaderDropzone"] {
-            min-height: 3.25rem;
-            padding: 0.375rem 0.5rem;
-            align-items: center;
-            border-top-left-radius: 0;
-            border-bottom-left-radius: 0;
-          }
-          @media (max-width: 640px) {
-            .st-key-dataset_picker .st-key-demo_picker {
-              min-width: 100%;
-              border-radius: 0.5rem 0.5rem 0 0;
-              border-right: 0;
-              border-bottom: 1px solid light-dark(#d6d8dc, #41444c);
-            }
-            .st-key-dataset_picker [data-testid="stFileUploaderDropzone"] {
-              border-radius: 0 0 0.5rem 0.5rem;
-            }
           }
 
           [data-testid="stTableStyledTable"] td {white-space:normal;}
@@ -374,42 +432,21 @@ def render_app(*, saved_run=None):
           [data-testid="stMainMenuItem-clearCache"],
           [data-testid="stMainMenuItem-recordScreencast"] {display:none;}
         </style>
-        <a href="https://github.com/EngineSeer40/modellm/" target="_blank"
-           rel="noopener noreferrer" aria-label="FactFlow on GitHub" title="FactFlow on GitHub"
-           style="position:fixed;top:0.85rem;right:3.75rem;z-index:999999;color:inherit;line-height:0;">
-          <span aria-hidden="true" style="display:inline-block;width:24px;height:24px;
-                background-color:currentColor;mask:url(data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJjdXJyZW50Q29sb3IiIGFyaWEtaGlkZGVuPSJ0cnVlIj4KICAgICAgICAgICAgPHBhdGggZD0iTTEyIC4yOTdhMTIgMTIgMCAwIDAtMy43OTMgMjMuMzg1Yy42LjExMS44Mi0uMjYxLjgyLS41Nzd2LTIuMjM0Yy0zLjMzOC43MjYtNC4wNDMtMS40MTYtNC4wNDMtMS40MTYtLjU0Ni0xLjM4Ny0xLjMzMy0xLjc1Ni0xLjMzMy0xLjc1Ni0xLjA5LS43NDUuMDgzLS43MjkuMDgzLS43MjkgMS4yMDUuMDg1IDEuODM5IDEuMjM3IDEuODM5IDEuMjM3IDEuMDcxIDEuODM1IDIuODA5IDEuMzA1IDMuNDk1Ljk5OC4xMDgtLjc3Ni40MTktMS4zMDUuNzYyLTEuNjA1LTIuNjY1LS4zMDUtNS40NjctMS4zMzQtNS40NjctNS45MzEgMC0xLjMxLjQ2OS0yLjM4MSAxLjIzNi0zLjIyMS0uMTI0LS4zMDMtLjUzNi0xLjUyNC4xMTctMy4xNzYgMCAwIDEuMDA4LS4zMjMgMy4zMDEgMS4yM0ExMS41MiAxMS41MiAwIDAgMSAxMiA2LjA5OGMxLjAxOS4wMDUgMi4wNDUuMTM4IDMuMDAzLjQwNCAyLjI5MS0xLjU1MyAzLjI5Ny0xLjIzIDMuMjk3LTEuMjMuNjU1IDEuNjUyLjI0MyAyLjg3My4xMiAzLjE3Ni43Ny44NCAxLjIzNSAxLjkxMSAxLjIzNSAzLjIyMSAwIDQuNjA5LTIuODA3IDUuNjI0LTUuNDc5IDUuOTIxLjQzMS4zNzIuODE1IDEuMTAyLjgxNSAyLjIyMnYzLjI5M2MwIC4zMTkuMjE2LjY5NC44MjUuNTc2QTEyLjAwMSAxMi4wMDEgMCAwIDAgMTIgLjI5N3oiLz4KICAgICAgICAgIDwvc3ZnPg==) center / contain no-repeat;
-                -webkit-mask:url(data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJjdXJyZW50Q29sb3IiIGFyaWEtaGlkZGVuPSJ0cnVlIj4KICAgICAgICAgICAgPHBhdGggZD0iTTEyIC4yOTdhMTIgMTIgMCAwIDAtMy43OTMgMjMuMzg1Yy42LjExMS44Mi0uMjYxLjgyLS41Nzd2LTIuMjM0Yy0zLjMzOC43MjYtNC4wNDMtMS40MTYtNC4wNDMtMS40MTYtLjU0Ni0xLjM4Ny0xLjMzMy0xLjc1Ni0xLjMzMy0xLjc1Ni0xLjA5LS43NDUuMDgzLS43MjkuMDgzLS43MjkgMS4yMDUuMDg1IDEuODM5IDEuMjM3IDEuODM5IDEuMjM3IDEuMDcxIDEuODM1IDIuODA5IDEuMzA1IDMuNDk1Ljk5OC4xMDgtLjc3Ni40MTktMS4zMDUuNzYyLTEuNjA1LTIuNjY1LS4zMDUtNS40NjctMS4zMzQtNS40NjctNS45MzEgMC0xLjMxLjQ2OS0yLjM4MSAxLjIzNi0zLjIyMS0uMTI0LS4zMDMtLjUzNi0xLjUyNC4xMTctMy4xNzYgMCAwIDEuMDA4LS4zMjMgMy4zMDEgMS4yM0ExMS41MiAxMS41MiAwIDAgMSAxMiA2LjA5OGMxLjAxOS4wMDUgMi4wNDUuMTM4IDMuMDAzLjQwNCAyLjI5MS0xLjU1MyAzLjI5Ny0xLjIzIDMuMjk3LTEuMjMuNjU1IDEuNjUyLjI0MyAyLjg3My4xMiAzLjE3Ni43Ny44NCAxLjIzNSAxLjkxMSAxLjIzNSAzLjIyMSAwIDQuNjA5LTIuODA3IDUuNjI0LTUuNDc5IDUuOTIxLjQzMS4zNzIuODE1IDEuMTAyLjgxNSAyLjIyMnYzLjI5M2MwIC4zMTkuMjE2LjY5NC44MjUuNTc2QTEyLjAwMSAxMi4wMDEgMCAwIDAgMTIgLjI5N3oiLz4KICAgICAgICAgIDwvc3ZnPg==) center / contain no-repeat;"></span>
-        </a>
-    """)
-    st.title("Fact:primary[Flow]")
-    st.caption(
-        "Give it a few related files and a business question. Four AI agents design and test a data model, "
-        "answer with charts, and show every decision they made."
-    )
-    if saved_run is not None:
-        st.caption(
-            f"Saved run: {st.session_state['result']['run_id']} · Model execution disabled"
-        )
-    pending = st.session_state.pop("_next_surface", None)
-    if pending:
-        st.session_state["ui_surface"] = pending
-    if "ui_surface" not in st.session_state:
-        st.session_state["ui_surface"] = "Run"
-    st.fragment(run_every=0.5 if "_run_job" in st.session_state else None)(render_run_header)()
-    tabs = st.tabs(SURFACES, key="ui_surface", on_change="rerun")
-    state = st.session_state.get("result")
+    """
     if "_run_job" in st.session_state:
-        st.text(
-            "Analysis in progress. Run retains the live record; the other tabs show the latest saved result."
-        )
-    with tabs[0]:
-        # Poll only the Run fragment while a job is active, without blocking
-        # navigation or reconstructing the job on every interaction.
-        st.fragment(run_every=0.5 if "_run_job" in st.session_state else None)(
-            render_run
-        )(state, saved=saved_run is not None)
-    for tab, render in zip(tabs[1:], (render_data, render_noticed, render_model, render_why,
-                                      render_analysis, render_inspect)):
-        with tab:
-            render(state)
+        _collect_run()
+    busy = "_run_job" in st.session_state
+    state = st.session_state.get("result")
+    st.html(styles.replace("VIEW", VIEW_ATTRIBUTE) + f"<style>{palette('.st-key-ff_form')}{FORM_STYLES}</style>")
+
+    # Every run of the script emits these four in this order, so that each keeps its place and stays mounted.
+    every = 0.5 if busy else None
+    st.fragment(run_every=every)(_render_part)("top")
+    with st.container(key="ff_form"):
+        if saved_run is None and not busy and not state:
+            render_form()
+    st.fragment(run_every=every)(_render_part)("run")
+    with st.container(key="ff_inspect"):
+        if state and not busy:
+            with st.expander("Everything recorded for this run"):
+                render_inspect(state, saved=saved_run is not None)
