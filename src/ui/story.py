@@ -31,6 +31,7 @@ TOOL_WORDS = {
     "DimensionalPlan": "submitted the dbt models",
     "AcceptedResultPlottingPlan": "submitted a chart plan",
     "category_counts": "counted the values in a field",
+    "plot_guide": "checked how its rows suit a plot",
 }
 LOG_KINDS = {"start", "done", "model_text", "tool_call", "contract_check", "result", "failure", "repair",
              "model_call", "artifact"}

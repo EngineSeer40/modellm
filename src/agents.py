@@ -12,6 +12,7 @@ from src.tools.analysis_tools import DuckDBAnalysisTools
 from src.tools.result_tools import DuckDBResultTools
 
 from .agent_runtime import invoke
+from .analysis import checked_plan_schema
 from .config import current_settings
 from .context_cost import (
     configured_cost_experiments,
@@ -163,7 +164,7 @@ def analyse(
     )
     result = invoke(
         prompt,
-        AnalyticalPlan,
+        checked_plan_schema(database, list(model_schemas), settings.max_charts),
         "analytical interpretation",
         emit,
         ANALYSIS + (ANALYSIS_PREVIEW_GUIDANCE if small_previews else ""),
@@ -171,6 +172,7 @@ def analyse(
             db.list_models,
             db.describe_model,
             db.query_data_small_preview if small_previews else db.query_data,
+            db.plot_guide,
         ],
         cost_experiments=experiments,
         context_directory=database.parent / "context",
@@ -248,6 +250,8 @@ def plot(
         database=database,
         relation=result.relation,
         columns=set(result.columns),
+        frame=frame,
+        selection=selection,
     )
 
     prompt = split_stable_and_repair_context(
@@ -269,6 +273,7 @@ def plot(
                 "row_key": spec.row_key,
                 "grain": spec.grain,
                 "variant_field": spec.variant_field,
+                "requested_plot": spec.requested_plot.model_dump() if spec.requested_plot else None,
                 "dimensions": [item.model_dump() for item in spec.dimensions],
                 "measures": [item.model_dump() for item in spec.measures],
                 "row_count": result.row_count,
@@ -289,6 +294,7 @@ def plot(
         PLOTTING,
         tools=[
             db.category_counts,
+            db.plot_guide,
         ],
         cost_experiments=cost_experiments,
         trace_attributes=trace_attributes,

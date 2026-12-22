@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-CONTRACT_VERSION = 6
+CONTRACT_VERSION = 7
 
 
 class Contract(BaseModel):
@@ -323,6 +323,12 @@ class QueryDefinition(Contract):
         return self
 
 
+class RequestedPlot(Contract):
+    plot: str = Field(description="Name from available_plots for the visual form the request asks for")
+    columns: dict[str, str] = Field(description="The plot's position and value arguments mapped to exact returned columns, such as x, y and z, or lat and lon. Leave colour, size, facets and hover to Plotting")
+    unmet: str | None = Field(default=None, description="Why these rows cannot be prepared for this plot, based on the facts returned about them. Null when they are prepared. Gaps in a grid are not a reason.")
+
+
 class AnalysisSpec(Contract):
     title: str = Field(description="Display name for this analytical result; do not promise a chart type or transformation the result cannot support")
     question: str = Field(description="Specific analytical question answered by this result, distinct from the broader original request")
@@ -341,6 +347,7 @@ class AnalysisSpec(Contract):
     grain: str = Field(description="What one result row represents. Must agree with row_key.")
     dimensions: list[AnalysisDimension]
     measures: list[AnalysisMeasure]
+    requested_plot: RequestedPlot | None = Field(default=None, description="The visual form the original request names for this result, and the returned columns that give its positions and values. It records the request rather than choosing an encoding. Null when the request names no form.")
     visualisation_goal: str = Field(
         description="Essential comparisons, relationships or patterns from the original request that a reader should assess using the returned rows, distinguished from supporting context. State evidence-based data limitations and any unmet requirement. Leave visual channels to Plotting; do not replace the requested purpose with a fallback, promise uncomputed transformations or assert outcomes."
     )

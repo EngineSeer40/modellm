@@ -1,5 +1,6 @@
 """Accept, profile and load analytical results from validated DuckDB models."""
 
+import logging
 import math
 import re
 from pathlib import Path
@@ -7,8 +8,10 @@ from pathlib import Path
 from .database import connect
 import pandas as pd
 import sqlglot
+from pydantic import model_validator
 from sqlglot import exp
 
+from .core import contracts
 from .core.contracts import (
     AcceptedAnalysisResult,
     AnalyticalPlan,
@@ -16,6 +19,11 @@ from .core.contracts import (
 )
 from .data import identifier
 from .sql_policy import POPULATION_CTE, validate_analysis_sql, validate_variant_sql
+from .visualisation import describe_plot_views, plot_guidance
+
+
+MAX_PLOT_OBJECTIONS = 2
+logger = logging.getLogger(__name__)
 
 
 class AnalysisAcceptanceError(RuntimeError):
@@ -36,10 +44,65 @@ def analysis_statement(spec: AnalysisSpec, plan: AnalyticalPlan, model_names: li
     qualification = qualifications.get(spec.query.qualification_id)
     if qualification is None:
         raise ValueError(f"Unknown shared qualification: {spec.query.qualification_id}")
-    base = validate_analysis_sql(qualification.sql, model_names)
-    variant = validate_variant_sql(spec.query.sql)
+    return qualified_statement(qualification.sql, spec.query.sql, model_names)
+
+
+def qualified_statement(qualification_sql: str, variant_sql: str, model_names: list[str]) -> str:
+    base = validate_analysis_sql(qualification_sql, model_names)
+    variant = validate_variant_sql(variant_sql)
     combined = f"WITH {POPULATION_CTE} AS ({base}) SELECT * FROM ({variant}) AS accepted_variant"
     return validate_analysis_sql(combined, model_names)
+
+
+def plot_objection(con, spec: AnalysisSpec, plan: AnalyticalPlan, model_names: list[str],
+                   max_charts: int | None) -> str | None:
+    """Say why the requested plot cannot be drawn from one analysis, or nothing."""
+    requested = spec.requested_plot
+    frame = con.execute(analysis_statement(spec, plan, model_names)).df()
+    found = describe_plot_views(frame, requested.plot, requested.columns, spec.variant_field, max_charts)
+    if found is None or found[2]:
+        return None
+    view, facts, _ = found
+    guidance = plot_guidance(requested.plot, facts)
+    return "\n".join([
+        f"{spec.title}{view}:",
+        *(f"{key}: {value}" for key, value in guidance.items() if value),
+        "Correct the final SQL or the columns. Set requested_plot.unmet only if these facts "
+        "show the rows cannot be prepared for this plot.",
+    ])
+
+
+def checked_plan_schema(database: Path, model_names: list[str], max_charts: int | None) -> type[AnalyticalPlan]:
+    """Return undrawable requested plots to the Analyst's own correction loop."""
+    objections = 0
+
+    # The model sees this class's name and docstring as its tool, so it keeps both as they were.
+    class AnalyticalPlan(contracts.AnalyticalPlan):
+        @model_validator(mode="after")
+        def requested_plots_draw(self):
+            nonlocal objections
+            requested = [spec for spec in self.analyses
+                         if spec.requested_plot and not spec.requested_plot.unmet]
+            if objections >= MAX_PLOT_OBJECTIONS or not requested:
+                return self
+            messages = []
+            for spec in requested:
+                try:
+                    with connect(database, read_only=True) as con:
+                        message = plot_objection(con, spec, self, model_names, max_charts)
+                except Exception as exc:
+                    # Acceptance reports broken SQL; an error raised here would repeat without limit.
+                    # Log the type only, because the message can quote uploaded values.
+                    logger.warning("Requested plot not checked: %s", type(exc).__name__)
+                    continue
+                if message:
+                    messages.append(message)
+            if messages:
+                objections += 1
+                raise ValueError("\n\n".join(messages))
+            return self
+
+    return AnalyticalPlan
 
 
 def accept_analyses(

@@ -1,6 +1,7 @@
 """Select and render supported encodings of already accepted analytical results."""
 
 import inspect
+import threading
 from pathlib import Path
 
 import pandas as pd
@@ -63,6 +64,11 @@ PLOTLY_PRESENTATION_ARGUMENTS = {
 
 GRID_PLOTS = {"heatmap": go.Heatmap, "contour": go.Contour}
 GRID_OPTIONS = {"width", "height", "template", "opacity", "colorscale", "showscale", "reversescale"}
+BINNED_PLOTS = {"density_heatmap", "density_contour", "histogram"}
+HOVER_ARGUMENTS = {"hover_data", "hover_name", "custom_data"}
+MAX_TESTED_CELLS = 5_000_000
+# Plotly is not thread-safe while building figures, and an agent may run tool calls in parallel.
+PLOTLY_LOCK = threading.Lock()
 
 
 class PlotValidationError(ValueError):
@@ -134,6 +140,171 @@ def plot_descriptions() -> dict[str, str]:
         name: descriptions.get(name) or " ".join((inspect.getdoc(getattr(px, name)) or "").split("\n\n", 1)[0].split())
         for name in plot_capabilities()
     }
+
+
+PLOT_GUIDES = {
+    "contour": {
+        "needs": "One row per grid node, with numeric x, y and z. Nodes in the same column share exactly the same x, and nodes in the same row exactly the same y. Empty nodes are fine and stay as gaps. Unique positions do not make a grid, and neither does a regular layout whose recorded positions are slightly off.",
+        "to_prepare": "If positions sit close to a regular spacing, align x and y to it in the final SQL and return the aligned values; the measured values stay as they are. If positions are irregular, average them into cells when their spacing supports it. State the method, the resolution and the largest shift. Nearly every row should be in a complete cell.",
+        "not_a_substitute": "density_heatmap, density_contour and a coloured scatter do not replace a contour.",
+    },
+    "heatmap": {
+        "needs": "One row per cell, with the value already calculated. Only the cell value is visible: sample sizes and other fields are not shown. Axes follow row order.",
+        "to_prepare": "Order the rows so that ordered groups run in their natural order. If cell sizes are small or uneven, say so in the result's text.",
+        "not_a_substitute": "density_heatmap adds values up and does not replace a heatmap of calculated values.",
+    },
+    "density_heatmap": {
+        "needs": "Individual observations. Colour is the number of rows in each bin or, when z is given, the sum of z. It is never a level or an average. Hover fields are lost.",
+        "to_prepare": "Use it only for how observations are distributed. If values are heavily skewed, consider log_x or log_y.",
+        "not_a_substitute": "It does not replace a contour or a heatmap of measured values.",
+    },
+    "density_contour": {
+        "needs": "Individual observations. The lines show how many rows fall in each area, even when z is given. A numeric field on color makes one set of lines for every value.",
+        "to_prepare": "Use it only for where observations are concentrated.",
+        "not_a_substitute": "It does not replace a contour of measured values.",
+    },
+    "scatter_map": {
+        "needs": "Latitude and longitude in degrees. Eastings, northings and other coordinates in metres are not degrees, and nothing converts them.",
+        "to_prepare": "If the points do not fall on the globe, use scatter with x and y. It also supports size and color.",
+        "not_a_substitute": "A background map is not a reason to use coordinates that do not fit.",
+    },
+    "line": {
+        "needs": "Rows ordered by series and then by x. Each field on color, symbol, line_dash or a facet splits the lines further. All measures share one y axis. A missing row does not break a line.",
+        "to_prepare": "Split only by the field the question compares. If a second measure must be compared, return a shape that shows it, or a separate result.",
+        "not_a_substitute": "Hover does not show a comparison.",
+    },
+}
+NO_PLOT_GUIDANCE = "No additional guidance."
+
+
+def mapped_fields(columns: dict, arguments) -> list[str]:
+    values = (columns[argument] for argument in arguments)
+    return list(dict.fromkeys(name for value in values
+                              for name in (value if isinstance(value, list) else [value])))
+
+
+def complete_cell_rows(frame: pd.DataFrame, x: str, y: str, z: str) -> int:
+    """Count rows on a filled square of neighbouring nodes without building the dense grid."""
+    rows = frame[[x, y, z]].dropna(subset=[x, y])
+    nodes = list(zip(rows[x].rank(method="dense").astype(int), rows[y].rank(method="dense").astype(int)))
+    filled = {node for node, present in zip(nodes, rows[z].notna()) if present}
+    complete = set()
+    for a, b in filled:
+        square = {(a, b), (a + 1, b), (a, b + 1), (a + 1, b + 1)}
+        if square <= filled:
+            complete |= square
+    return sum(node in complete for node in nodes)
+
+
+def grid_facts(frame: pd.DataFrame, function: str, x: str, y: str, z: str) -> list[str]:
+    facts = [f"{frame[x].nunique():,} distinct x, {frame[y].nunique():,} distinct y."]
+    shared = int(frame.duplicated([x, y], keep=False).sum())
+    if shared:
+        facts.append(f"{shared:,} rows share a node with another row.")
+    if function == "heatmap":
+        filled = len(frame.dropna(subset=[x, y, z])[[x, y]].drop_duplicates())
+        facts.append(f"{filled:,} of {frame[x].nunique() * frame[y].nunique():,} cells are filled.")
+        for axis, field in (("x", x), ("y", y)):
+            values = [str(value) for value in frame[field].dropna().drop_duplicates()]
+            tail = ", ..." if len(values) > 8 else "."
+            facts.append(f"{axis} runs: {', '.join(values[:8])}{tail}")
+    return facts
+
+
+def globe_fact(frame: pd.DataFrame, lat: str, lon: str) -> str:
+    north, east = (frame[name].astype(float) if pd.api.types.is_numeric_dtype(frame[name])
+                   else pd.Series(float("nan"), index=frame.index) for name in (lat, lon))
+    on_globe = int((north.between(-90, 90) & east.between(-180, 180)).sum())
+    fact = f"{on_globe:,} of {len(frame):,} points fall on the globe."
+    if north.notna().any() and east.notna().any():
+        fact += (f" lat runs {north.min():,.1f} to {north.max():,.1f},"
+                 f" lon {east.min():,.1f} to {east.max():,.1f}.")
+    return fact
+
+
+def bin_fact(trace, columns: dict) -> str:
+    if trace.histfunc in (None, "count"):
+        return "Each bin shows the number of rows."
+    value = columns.get("z") or columns["y" if trace.orientation == "v" else "x"]
+    return f"Each bin shows the {trace.histfunc} of {', '.join(value) if isinstance(value, list) else value}."
+
+
+def describe_plot_rows(frame: pd.DataFrame, function: str, columns: dict) -> tuple[str, bool]:
+    """Say what the plot makes of these rows, and whether the renderer can draw it."""
+    facts = [f"{len(frame):,} rows."]
+    single = {key: name for key, name in columns.items() if isinstance(name, str) and name in frame.columns}
+    complete, too_large = None, False
+    if function in GRID_PLOTS and {"x", "y", "z"} <= single.keys():
+        x, y, z = (single[key] for key in ("x", "y", "z"))
+        facts += grid_facts(frame, function, x, y, z)
+        too_large = frame[x].nunique() * frame[y].nunique() > MAX_TESTED_CELLS
+        numeric = all(pd.api.types.is_numeric_dtype(frame[field]) for field in (x, y))
+        if function == "contour" and numeric and len({x, y, z}) == 3:
+            complete = complete_cell_rows(frame, x, y, z)
+            facts.append(f"{complete:,} of {len(frame):,} rows are in a complete cell.")
+    on_map = {"lat", "lon"} <= single.keys()
+    if on_map:
+        facts.append(globe_fact(frame, single["lat"], single["lon"]))
+
+    # Rendering a contour pivots a dense grid, which scattered points cannot afford.
+    figure, reason = None, "no complete adjacent grid cell"
+    drawable = complete != 0
+    with PLOTLY_LOCK:
+        if drawable and not too_large:
+            try:
+                figure = render_plot(frame, PlottingPlan(function=function, columns=columns,
+                                                         filters=[], options={}), "")
+            except (ValueError, TypeError, KeyError, NotImplementedError) as exc:
+                drawable, reason = False, " ".join(str(exc).split())[:200].rstrip(".")
+        if figure is not None and figure.data and function not in GRID_PLOTS and not on_map:
+            if function in BINNED_PLOTS:
+                facts.append(bin_fact(figure.data[0], columns))
+            if (function not in BINNED_PLOTS or function == "density_contour") and len(figure.data) > 1:
+                facts.append(f"{len(figure.data):,} separate series.")
+
+    shown = mapped_fields(columns, columns.keys() - HOVER_ARGUMENTS)
+    hover = [name for name in mapped_fields(columns, HOVER_ARGUMENTS & columns.keys()) if name not in shown]
+    if hover:
+        facts.append(f"Only in hover: {', '.join(hover)}.")
+    if function == "heatmap":
+        unmapped = [name for name in frame.columns if name not in mapped_fields(columns, columns)]
+        if unmapped:
+            facts.append(f"Not shown: {', '.join(unmapped)}.")
+    if not drawable:
+        facts.append(f"The renderer cannot draw this plot from these rows: {reason}.")
+    return " ".join(facts), drawable
+
+
+def describe_plot_views(frame: pd.DataFrame, function: str, columns: dict, variant_field: str | None = None,
+                        max_charts: int | None = None) -> tuple[str, str, bool] | None:
+    """Describe the first figure that cannot be drawn, else the first; each variant value is a figure.
+
+    None when there are more figures than allowed, which acceptance rejects.
+    """
+    if frame.empty:
+        return "", "0 rows.", True
+    views = [("", frame)]
+    if variant_field in frame.columns:
+        views = [(f" ({variant_field} = {'null' if pd.isna(value) else value})", rows)
+                 for value, rows in frame.groupby(variant_field, dropna=False, sort=False)]
+        if max_charts is not None and len(views) > max_charts:
+            return None
+    first = None
+    for view, rows in views:
+        facts, drawable = describe_plot_rows(rows, function, columns)
+        if not drawable:
+            return view, facts, drawable
+        first = first or (view, facts, drawable)
+    return first
+
+
+def plot_guidance(function: str, facts: str | None) -> dict:
+    guide = PLOT_GUIDES.get(function)
+    rows = {"your_rows": facts} if facts else {}
+    if guide is None:
+        return {"plot": function, **rows, "guidance": NO_PLOT_GUIDANCE}
+    return {"plot": function, "needs": guide["needs"], **rows,
+            "to_prepare": guide["to_prepare"], "not_a_substitute": guide["not_a_substitute"]}
 
 
 def validate_plot_arguments(plot: PlottingPlan) -> None:

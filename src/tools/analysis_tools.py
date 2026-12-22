@@ -7,7 +7,10 @@ from ..database import connect
 import pandas as pd
 from strands import tool
 
+from ..analysis import qualified_statement
+from ..config import current_settings
 from ..sql_policy import validate_analysis_sql, normalized_sql
+from ..visualisation import describe_plot_views, plot_capabilities, plot_guidance
 
 MAX_ANALYSIS_ROWS = 5000
 
@@ -80,3 +83,23 @@ class DuckDBAnalysisTools:
         """
         # Separate SDK tool signature preserves the original schema when the experiment is off.
         return self.query_data(sql, limit)
+
+    @tool
+    def plot_guide(self, plot: str, sql: str = "", columns: dict[str, str] | None = None,
+                   qualification_sql: str = "", variant_field: str = "") -> dict:
+        """Return how to prepare rows for one plot from available_plots and, given SQL and its position
+        and value columns, what the renderer makes of those rows. For a qualified query pass its
+        qualification_sql too.
+        """
+        if plot not in plot_capabilities():
+            raise ValueError(f"Unknown plot: {plot}. Use a name from available_plots.")
+        facts = None
+        if sql and columns is not None:
+            statement = (qualified_statement(qualification_sql, sql, self.model_names) if qualification_sql
+                         else validate_analysis_sql(sql, self.model_names))
+            with connect(self.database, read_only=True) as con:
+                frame = con.execute(statement).df()
+            found = describe_plot_views(frame, plot, columns, variant_field, current_settings().max_charts)
+            if found:
+                facts = f"{found[0]} {found[1]}".strip()
+        return plot_guidance(plot, facts)

@@ -18,7 +18,7 @@ def test_final_analysis_keeps_all_rows_after_a_truncated_agent_preview(tmp_path:
     plan = ConceptualPlan(assumptions=[], unresolved_questions=[], business_processes=[BusinessProcessPlan(name='event_occurrence', description='One event recorded for one cohort on one day')], dimensions=[], facts=[FactPlan(name='fact_events', business_process='event_occurrence', fact_type='transaction', grain='one row per event', source_datasets=['events'], output_fields=[ModelOutput(name='event_count', description='One event', additivity='additive', definition=FieldDefinition(kind='constant', inputs=[], explanation='constant 1', value=1))], modelling_rationale='Reusable recorded observations at the declared grain', dimension_links=[], grain_key_fields=[])])
 
     def fake_invoke(prompt, schema, stage, emit, system_prompt, tools, **kwargs):
-        assert schema is AnalyticalPlan
+        assert issubclass(schema, AnalyticalPlan)
         preview = tools[2](sql=sql, limit=500)
         assert preview['row_count'] == 500
         assert preview['truncated'] is True

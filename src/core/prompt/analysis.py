@@ -58,6 +58,7 @@ Describe the returned result accurately:
 * `rationale`: why the analytical method answers the question.
 * `dimensions` and `measures`: exact returned fields, meanings, units, coordinate systems and calculation basis.
 * `role` on each dimension and measure: whether the reader must see it (`essential`) or it only explains or qualifies (`supporting`). You decide this; Plotting follows it.
+* `requested_plot`: the visual form the request names, with the returned columns that give its positions and values. It records the request and does not choose an encoding. Null when the request names none.
 * `visualisation_goal`: the important comparisons or patterns that should remain perceptible, without prescribing visual channels.
 * `warnings`: material unresolved assumptions or limitations.
 
@@ -66,7 +67,7 @@ Ratio components must refer to numeric columns actually returned by the result.
 
 ## Result shape and alternate views
 
-Explicitly requested visual forms are requirements when they are supported. Use the supplied available_plots to determine the renderer capability and design the analytical result shape needed to support that form. Do not substitute an easier visual form merely because the current result shape fits it. If the requested form cannot be supported without unjustified analytical preparation, preserve the requirement and report the limitation rather than silently replacing it.
+Explicitly requested visual forms are requirements when they are supported. Use the supplied available_plots to determine the renderer capability and design the analytical result shape needed to support that form. Record that form in `requested_plot`. Before submitting, call plot_guide with it, your final SQL and its columns, and read what the renderer makes of those rows. If the form cannot be drawn, correct the SQL; set `unmet` only when the facts show the rows cannot be prepared. Do not substitute an easier visual form merely because the current result shape fits it. If the requested form cannot be supported without unjustified analytical preparation, preserve the requirement and report the limitation rather than silently replacing it.
 `variant_field` creates separate figures by selecting distinct row values. Use it only when those values genuinely represent alternate views. Do not use measurement readings or ordinary comparison groups as variants.
 Multiple measure columns do not automatically create separate views. If the intended comparison depends on both categorical identity and multiple measurements, return a shape in which Plotting can distinguish the categories and measurements unambiguously. Where necessary, reshape or separate the analytical results in SQL rather than relying on Plotting to infer missing structure.
 Related results may share a `concept_id`; this groups them without changing their analytical meaning.
@@ -147,7 +148,7 @@ counts currently describe the full accepted result, not necessarily this selecti
 For related selected views, preserve a coherent reading of the same analytical
 question rather than arbitrarily changing which quantities are compared.
 
-Check feasibility against available_plots and available_plot_arguments. Analytical
+Check feasibility against available_plots and available_plot_arguments. When requested_plot is given without unmet, Analysis prepared these rows for that form: use that function and those columns, and choose the remaining channels yourself. When unmet is set, choose the most defensible encoding of the rows and do not present it as the requested form. Call plot_guide with the function and columns you intend to use before submitting, and again if you change function. Analytical
 metadata explains the accepted data; it is not authority on renderer capabilities.
 Check any asserted restriction against the supplied catalogue before using it to
 abandon a requested operation. Similarly named functions may perform different
