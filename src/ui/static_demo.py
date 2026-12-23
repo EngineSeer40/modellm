@@ -4,6 +4,7 @@ The page is built from `story.py` like the app. Fields are selected one by one: 
 so local paths, the session owner and settings cannot reach the output."""
 
 import argparse
+import base64
 import hashlib
 import json
 import re
@@ -46,12 +47,14 @@ _RETRY = re.compile(r"\b(attempt|repair|retr)", re.I)
 # The workflow's closing error counts its repairs; the page shows no count. Inspect's app part keeps the full text.
 _REPAIR_COUNT = re.compile(r"(?<=dbt validation failed) after \d+ repairs?(?=:)")
 _PATHS = re.compile(r"(?<!\w)(?:/home|/Users|/tmp|/var|/mnt|/data)/[^\s'\"`]*")
+# A refusal by AWS names the role and the account it was refused to.
+_ARNS = re.compile(r"\barn:aws[\w-]*:[^\s'\"`,)\]}]+")
 
 
 def scrub(value):
-    """Replace local paths in every text of the selected context (strings inside lists, tuples and dicts)."""
+    """Replace local paths and AWS resource names in every text of the selected context (strings inside lists, tuples and dicts)."""
     if isinstance(value, str):
-        return _PATHS.sub("[path]", value)
+        return _ARNS.sub("[AWS resource]", _PATHS.sub("[path]", value))
     if isinstance(value, dict):
         return {key: scrub(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -437,6 +440,56 @@ def _export(run: str | Path, output: str | Path) -> tuple[Path, list[str], list[
 
 def export(run: str | Path, output: str | Path) -> Path:
     return _export(run, output)[0]
+
+
+# Opened from disk, the map library takes its own worker script for another origin's and starts it through a module that
+# imports it, which the browser refuses: maps stay empty. There the script goes to the worker as a data address instead.
+_MAPS_FROM_DISK = """if (location.protocol === "file:") {
+  const RealBlob = window.Blob, RealWorker = window.Worker;
+  let library = null;  // the worker's script: by far the largest one the page makes
+  window.Blob = class extends RealBlob {
+    constructor(parts, options) {
+      super(parts, options);
+      if (options && options.type === "text/javascript" && String(parts[0]).length > 100000) library = parts[0];
+    }
+  };
+  window.Worker = function (url, options) {
+    if (options && options.type === "module" && library) {
+      url = "data:text/javascript;charset=utf-8," + encodeURIComponent(library);
+    }
+    return new RealWorker(url, options);
+  };
+}"""
+
+
+def single_file(state: dict) -> str:
+    """A finished run as one HTML file that opens from disk: the export's page with its style, font, scripts, chart
+    data and diagrams inside it. Only map backgrounds need the internet."""
+    if state.get("status") not in ("complete", "failed"):
+        raise ValueError(f"Only a finished run can be saved; this run is {state.get('status')!r}")
+    if not (state.get("run_dir") and Path(state["run_dir"]).is_dir()):
+        raise ValueError("The run's folder is no longer there, so its charts and rows cannot be read")
+    context = build_context(state)
+
+    def asset(name):
+        return (ASSETS / name).read_text(encoding="utf-8")
+
+    font = base64.b64encode((ASSETS / "source-sans.woff2").read_bytes()).decode("ascii")
+    style = asset("style.css").replace('url("source-sans.woff2")', f'url("data:font/woff2;base64,{font}")')
+    files = {**context["chart_files"], **{f"diagram-{mode}.html": d for mode, d in context["diagrams"].items()}}
+    # No "<" in the data, so that nothing in it can end or open a script element.
+    data = json.dumps(files).replace("<", "\\u003c")
+    scripts = (f'<script type="application/json" id="ff-files">{data}</script>\n'
+               f"<script>{_MAPS_FROM_DISK}</script>\n<script>{get_plotlyjs()}</script>\n<script>{asset('app.js')}</script>\n")
+    page = render("index.html.j2", context)
+    # The tags for link previews name an address on the web.
+    page = re.sub(r'<meta (?:property="og:|name="twitter:)[^>]*>\n', "", page)
+    page = page.replace('<script src="app.js" defer></script>\n', "", 1)
+    # The font's licence travels with it.
+    page = page.replace('<link rel="stylesheet" href="style.css">',
+                        f"<style>/*\n{asset('source-sans-OFL.txt')}*/\n{style}</style>", 1)
+    before, end, after = page.rpartition("</body>")
+    return before + scripts + end + after
 
 
 def main(argv: list[str] | None = None) -> int:

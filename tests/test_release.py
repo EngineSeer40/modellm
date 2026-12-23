@@ -553,3 +553,16 @@ def test_deployment_bootstrap_separates_github_trust_and_role_passing():
         assert auth["aws-secret-access-key"] == "${{ secrets.AWS_SECRET_ACCESS_KEY }}"
         assert auth["role-to-assume"] == "${{ vars." + variable + " }}"
         assert auth["role-skip-session-tagging"] == "true"
+
+
+@pytest.mark.parametrize("enabled, public, shown", [
+    ("true", "true", True), ("true", "false", False), ("false", "true", False),
+])
+def test_the_upload_form_says_when_traces_are_public(form, monkeypatch, enabled, public, shown):
+    monkeypatch.setenv("MODELLM_LANGFUSE_ENABLED", enabled)
+    monkeypatch.setenv("MODELLM_LANGFUSE_PUBLIC", public)
+    form.app.run(timeout=15)
+    line = next(e.proto.body for e in form.app.get("html") if 'class="ff-limits"' in e.proto.body)
+    notice = ('<p class="ff-limits">Samples of your data will be publicly readable in the run\'s trace. '
+              "Don't upload anything private.</p>")
+    assert (notice in line) == shown

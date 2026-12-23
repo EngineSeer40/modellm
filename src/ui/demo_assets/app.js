@@ -193,7 +193,15 @@ function factflow(root, options) {
         slot.style.height = layout.height + "px";  // kept when the window changes size and Plotly asks the box
         copyStyles();
         slot.textContent = "";
-        return Plotly.newPlot(slot, figure.data, layout, config).then(function () {
+        function plot() { return Plotly.newPlot(slot, figure.data, layout, config); }
+        return plot().catch(function (error) {
+          // A map's background comes from the internet: without it the chart is drawn on a plain one.
+          const maps = Object.keys(layout).filter(function (key) { return /^map\d*$/.test(key); });
+          if (!maps.length) throw error;
+          maps.forEach(function (key) { layout[key] = Object.assign({}, layout[key], {style: "white-bg"}); });
+          Plotly.purge(slot);
+          return plot();
+        }).then(function () {
           copyStyles();
           return Plotly.relayout(slot, themed(slot.layout));
         }).then(copyStyles);
@@ -344,16 +352,20 @@ function factflow(root, options) {
   return page;
 }
 
-// The exported page: charts and diagrams are files beside it.
+// The exported page: charts and diagrams are files beside it, or, in a page saved as one file, held in it.
 if (document.querySelector("main[data-export]")) {
+  const held = document.getElementById("ff-files");
+  const files = held && JSON.parse(held.textContent);
   factflow(document, {
     read: function (name) {
+      if (files) return name in files ? Promise.resolve(files[name]) : Promise.reject(new Error(name));
       return fetch(name).then(function (response) {
         if (!response.ok) throw new Error(response.status);
         return response.text();
       });
     },
     plotly: function () {
+      if (window.Plotly) return Promise.resolve(window.Plotly);
       return new Promise(function (resolve, reject) {
         const script = document.createElement("script");
         script.src = "plotly.min.js";

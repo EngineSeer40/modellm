@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from src.ui.static_demo import build_context, export, markdown, render
+from src.ui.static_demo import build_context, export, markdown, render, single_file
 
 OWNER = "owner-session-7f3a"
 SCRIPT = "<script>alert(1)</script>"
@@ -474,3 +474,55 @@ def test_a_failed_page_shows_the_error_without_its_repair_count(tmp_path):
     state = cut(tmp_path, 8, status="failed", error=error)
     assert build_context(state)["error"] == "RuntimeError: dbt validation failed: Compilation Error in model fact_orders"
     assert state["error"] == error  # the record, which Inspect's app part prints, keeps the full text
+
+
+def page_references(page: str) -> list[tuple[str, str, str]]:
+    """Every attribute of the page's elements that can name something to load or open."""
+    from html.parser import HTMLParser
+    found = []
+
+    class Parser(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            found.extend((tag, name, value) for name, value in attrs
+                         if name in ("src", "href", "srcset", "action", "poster", "data") or
+                         (value or "").startswith(("http:", "https:", "//")))
+
+    Parser().feed(page)
+    return found
+
+
+@pytest.mark.parametrize("status", ["complete", "failed"])
+def test_the_single_file_holds_everything_it_needs_and_no_local_paths(tmp_path, status):
+    import re
+
+    import plotly.graph_objects as go
+    # A run that failed after its analyses were accepted still has them, and their charts, to draw.
+    accepted = {"time": "2026-11-10T02:05:30+00:00", "stage": "analysis acceptance", "kind": "done", "message": "ok"}
+    refusal = "User: arn:aws:sts::123456789012:assumed-role/task/x is not authorised"
+    failure = {**accepted, "kind": "failure", "message": refusal}
+    run = result_run(tmp_path, status=status, events=[*record()["events"], failure, accepted], error=refusal)
+    (run / "chart_0_0.json").write_text(go.Figure(go.Bar(x=["/home/me/a.csv", "</script><!--<script>"], y=[1, 2]))
+                                        .to_json())
+    page = single_file({**json.loads((run / "result.json").read_text()), "run_dir": str(run)})
+    # Ordinary links and the page's own anchors only: nothing is loaded from beside the file or from the web.
+    assert all(tag == "a" for tag, _, value in page_references(page))
+    assert "@import" not in page and all(u.startswith("data:") for u in re.findall(r'url\("([^"]+)"\)', page))
+    held = re.search(r'<script type="application/json" id="ff-files">(.*?)</script>', page, re.S)[1]
+    files = json.loads(held)
+    assert "<" not in held and "chart-0-0.json" in files and "</script><!--<script>" in files["chart-0-0.json"]
+    assert "SIL OPEN FONT LICENSE" in page and "data:font/woff2;base64," in page
+    # Without the font and Plotly, whose own contents are not the run's.
+    from plotly.offline import get_plotlyjs
+    own = re.sub(r"base64,[A-Za-z0-9+/=]+", "", page.replace(get_plotlyjs(), "PLOTLY"))
+    # The script that lets maps draw from disk runs before Plotly.
+    assert own.index("window.Blob = class") < own.index("PLOTLY")
+    assert "PLOTLY" in own and OWNER not in own and "release_settings" not in own
+    assert "123456789012" not in page
+    assert not re.search(r"/(home|Users|tmp|var|mnt)/", own) and str(tmp_path) not in own
+
+
+def test_the_single_file_is_refused_without_a_finished_run_and_its_folder(tmp_path):
+    with pytest.raises(ValueError, match="finished"):
+        single_file({**record("running"), "run_dir": str(tmp_path)})
+    with pytest.raises(ValueError, match="folder"):
+        single_file({**record(), "run_dir": str(tmp_path / "gone")})

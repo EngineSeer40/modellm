@@ -1,7 +1,9 @@
 """Streamlit composition and request handling."""
 
 import json
+import logging
 import secrets
+import threading
 from html import escape
 from pathlib import Path
 
@@ -13,15 +15,20 @@ from samples.sample_questions import (
     SAMPLE_SURVEY,
     SAMPLE_SURVEY_FILES,
 )
-from src.config import ReleaseSettings
+from src.config import ReleaseSettings, boolean
 from src.execution import RunManager
 from src.run import RunState
 
 from .run_page import VIEW_ATTRIBUTE, cached_page_data, mount, palette, scale
 from .saved_run import load_saved_run
+from .static_demo import single_file
 from .views import render_inspect
 
+logger = logging.getLogger(__name__)
+
 FORM_HEADING = "Add data and describe what you are looking for"
+PUBLIC_TRACE_NOTICE = ("Samples of your data will be publicly readable in the run's trace. "
+                       "Don't upload anything private.")
 UPLOAD_TYPES = ("csv", "parquet", "json", "jsonl", "ndjson")
 DEMO_DATASETS = {
     "churn": (SAMPLE_CHURN_FILES, SAMPLE_CHURN),
@@ -102,6 +109,13 @@ FORM_STYLES = """
 .st-key-ff_form .ff-notice.ff-too-big:empty { display: none; }
 .st-key-ff_form .ff-notice { margin-top: 0.75rem; border-radius: 0.5rem; padding: 0.75rem 1rem; background: var(--red-bg);
   font-size: var(--body); line-height: var(--line); }
+/* A finished run in an app that stops itself: the time left, and the page as a file. */
+.st-key-ff_keep { margin: 0.75rem 0; column-gap: 1rem; row-gap: 0.5rem; }
+.st-key-ff_keep > div { width: auto !important; min-width: 0; flex: 0 1 auto; }
+.st-key-ff_form .ff-closing { margin: 0; font-size: var(--body); line-height: var(--line); }
+.st-key-ff_keep button { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 0.5rem; }
+.st-key-ff_keep button:hover { border-color: var(--accent); color: var(--accent); }
+.st-key-ff_keep button p { font-size: var(--body); font-weight: 400; line-height: var(--line); }
 @media (max-width: 700px) {
   .st-key-ff_grid { grid-template-columns: minmax(0, 1fr); }
   .st-key-ff_sources { flex: none; grid-template-rows: 3.5rem; grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -151,9 +165,26 @@ if (!window.ffRefused) {
 """
 
 
-@st.cache_resource
-def run_manager():
-    return RunManager(ReleaseSettings.from_env())
+_manager, _manager_lock = None, threading.Lock()
+
+
+def run_manager() -> RunManager:
+    """The process's one run manager, asked for by the page and by the self-stop timer. Not a Streamlit cache: a
+    browser's clear_cache message empties those, and a second manager would allow a second run at once."""
+    global _manager
+    with _manager_lock:
+        if _manager is None:
+            _manager = RunManager(ReleaseSettings.from_env())
+        return _manager
+
+
+def _forget_run_manager():
+    """For tests: the next call builds a new manager."""
+    global _manager
+    _manager = None
+
+
+run_manager.clear = _forget_run_manager
 
 
 def _live_access(settings):
@@ -276,6 +307,10 @@ def _limits_line(limits) -> str:
     return " · ".join(parts) + ". Oversized files are rejected, never sampled."
 
 
+def _traces_are_public() -> bool:
+    return boolean("MODELLM_LANGFUSE_ENABLED", False) and boolean("MODELLM_LANGFUSE_PUBLIC", True)
+
+
 def _notice(text: str):
     st.html(f'<div class="ff-notice" role="alert">{escape(text)}</div>')
 
@@ -320,7 +355,10 @@ def _form_body(manager):
             )
     with st.container(key="ff_start", horizontal=True, gap=None, vertical_alignment="center"):
         submitted = st.button("Start Modelling", type="primary")
-        st.html(f'<p class="ff-limits">{_limits_line(manager.settings)}</p>')
+        lines = [_limits_line(manager.settings)]
+        if _traces_are_public():
+            lines.append(PUBLIC_TRACE_NOTICE)
+        st.html("".join(f'<p class="ff-limits">{escape(line, quote=False)}</p>' for line in lines))
     if submitted:
         uploads = list(_chosen_files().items())
         if not (request or "").strip():
@@ -352,6 +390,38 @@ def _form_body(manager):
         _notice("The run could not start. Your request and uploads are retained.")
         with st.expander("Failure diagnostics"):
             st.code(st.session_state["ui_run_error"], language=None)
+
+
+@st.fragment(run_every=10)
+def _closing_line(minutes_left, unsaved: set, run_id: str):
+    """Refreshed by itself, so the time stays current while the rest of the page is left as it is."""
+    minutes = minutes_left()
+    then = ("This page could not be saved as a file." if run_id in unsaved
+            else "Download this page to keep it.")
+    st.html(f'<p class="ff-closing">The live app closes in about {minutes} minute{"" if minutes == 1 else "s"}. '
+            f'{then}</p>')
+
+
+def _keep_page(state: dict, minutes_left):
+    """The time left and the finished run as one HTML file, which is made only when the button is pressed."""
+    state = {**state, "request": state.get("request") or st.session_state.get("_request") or ""}
+    run_id = state.get("run_id", "")
+    # Written by the download's own thread, which cannot use the session.
+    unsaved = st.session_state.setdefault("_unsaved_pages", set())
+
+    def page_file() -> bytes:
+        try:
+            return single_file(state).encode("utf-8")
+        except Exception:
+            logger.exception("Could not make the page file of run %s", run_id)
+            unsaved.add(run_id)
+            raise
+
+    with st.container(key="ff_keep", horizontal=True, gap=None, vertical_alignment="center"):
+        _closing_line(minutes_left, unsaved, run_id)
+        # Outside the fragment: its file stays registered while the line refreshes.
+        st.download_button("Download this page", page_file, file_name="factflow-run.html", mime="text/html",
+                           on_click="ignore")
 
 
 def render_app(*, saved_run=None):
@@ -462,8 +532,12 @@ def render_app(*, saved_run=None):
     every = 0.5 if busy else None
     st.fragment(run_every=every)(_render_part)("top")
     with st.container(key="ff_form"):
-        if saved_run is None and not busy and not state:
-            render_form()
+        if saved_run is None and not busy:
+            if not state:
+                render_form()
+            # Only an app that stops itself tells the time left.
+            elif minutes_left := getattr(run_manager(), "minutes_left", None):
+                _keep_page(state, minutes_left)
     st.fragment(run_every=every)(_render_part)("run")
     with st.container(key="ff_inspect"):
         if state and not busy:
