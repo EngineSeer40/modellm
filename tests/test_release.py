@@ -384,7 +384,9 @@ def form(tmp_path, monkeypatch):
             batch.append(file)
         picked.append(batch)
         app.run(timeout=15)
+        notices = _notices(app)  # a refusal is said once, on this run
         app.run(timeout=15)  # a real callback runs before the script; this draws what it left
+        return notices
 
     def press(label):
         next(b for b in app.button if b.label == label).click().run(timeout=15)
@@ -458,9 +460,56 @@ def test_demo_inputs_fill_editable_draft_and_use_normal_submission(form, demo):
     assert uploads == [(name, _sample(demo, name)) for name in filenames[:-1]]
 
 
+@pytest.mark.parametrize("demo", ["survey", "churn"])
+def test_an_upload_replaces_a_chosen_demo(form, demo):
+    form.press(f"Add {demo.title()} Demo")
+    form.app.text_area[0].set_value("My edited demo question").run(timeout=15)
+    notices = form.choose(("a.csv", b"1"), ("notes.txt", b"no"))
+    assert "Not added: notes.txt" in notices
+    assert form.listed() == ["a.csv"]
+    assert form.app.text_area[0].value == ""
+    assert "_demo" not in form.app.session_state
+    assert not any(b.key.endswith("_chosen") for b in form.app.button if b.key)
+    # With the demo gone, the next upload adds up and a typed question stays.
+    form.app.text_area[0].set_value("My question").run(timeout=15)
+    form.choose(("b.csv", b"2"))
+    assert form.listed() == ["a.csv", "b.csv"]
+    assert form.app.text_area[0].value == "My question"
+    form.press("Start Modelling")
+    assert form.submissions == [([("a.csv", b"1"), ("b.csv", b"2")], "My question")]
+
+
+@pytest.mark.parametrize("demo", ["survey", "churn"])
+def test_a_demo_can_be_chosen_again_after_an_upload(form, demo):
+    from src.ui.app import DEMO_DATASETS
+
+    filenames, question = DEMO_DATASETS[demo]
+    form.press(f"Add {demo.title()} Demo")
+    form.choose(("a.csv", b"1"))
+    form.press(f"Add {demo.title()} Demo")
+    assert form.listed() == list(filenames)
+    assert form.app.text_area[0].value == question.strip()
+    assert form.app.session_state["_demo"] == demo
+
+
+def test_a_wholly_refused_upload_leaves_the_chosen_demo(form):
+    from src.ui.app import DEMO_DATASETS
+
+    filenames, _ = DEMO_DATASETS["churn"]
+    form.press("Add Churn Demo")
+    form.app.text_area[0].set_value("My edited demo question").run(timeout=15)
+    assert "Not added: notes.txt" in form.choose(("notes.txt", b"no"))
+    assert form.listed() == list(filenames)
+    assert form.app.text_area[0].value == "My edited demo question"
+    assert form.app.session_state["_demo"] == "churn"
+    assert any(b.key == "insert_churn_demo_chosen" for b in form.app.button)
+
+
 def test_uploads_add_up_replace_by_name_and_are_removed_one_at_a_time(form):
     form.choose(("a.csv", b"1"), ("b.csv", b"2"))
+    form.app.text_area[0].set_value("Typed before uploading").run(timeout=15)
     form.choose(("c.json", b"3"))
+    assert form.app.text_area[0].value == "Typed before uploading"
     form.choose(("a.csv", b"new"), ("notes.txt", b"no"))
     assert form.listed() == ["a.csv", "b.csv", "c.json"]
     form.remove("b.csv")
