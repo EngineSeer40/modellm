@@ -31,9 +31,11 @@ TOOL_WORDS = {
     "DimensionalPlan": "submitted the dbt models",
     "AcceptedResultPlottingPlan": "submitted a chart plan",
     "category_counts": "counted the values in a field",
+    "plot_guide": "checked how its rows suit a plot",
 }
 LOG_KINDS = {"start", "done", "model_text", "tool_call", "contract_check", "result", "failure", "repair",
              "model_call", "artifact"}
+CARD_STATES = {"pending": "waiting", "running": "working", "complete": "done", "failed": "failed"}
 MARKS = {"failure": "✗", "repair": "↻", "done": "✓", "contract_check": "✓", "result": "✓"}
 NARRATION_CHARS = 140
 
@@ -59,29 +61,43 @@ def _time(event: dict) -> datetime | None:
         return None
 
 
+def accepted_work(state: dict) -> tuple[bool, bool, bool, bool]:
+    """Per agent, whether its accepted work is in the record. Keys that also hold rejected or part-filled work
+    (`dbt_results`, `analysis_results`, `charts`) do not count."""
+    done = {e.get("stage") for e in state.get("events", []) if e.get("kind") == "done"}
+    return ("plan" in state, "model_names" in state, "analysis acceptance" in done, "visualisation generation" in done)
+
+
 def agent_groups(state: dict) -> list[dict]:
-    """The four agents with model, duration and status (pending, running, complete, failed) from events and settings."""
+    """The four agents with model, duration, status (pending, running, complete, failed) and card state (waiting,
+    working, done, failed) from events, record keys and settings."""
     events = state.get("events", [])
     settings = state.get("release_settings") or {}
     run_status = state.get("status", "running")
-    last_stage = next((e["stage"] for e in reversed(events) if _agent_index(e.get("stage")) is not None), None)
+    # "dashboard completion" ends every run, whichever agent was at work: it says nothing about the Plotter.
+    last = next((i for e in reversed(events) if e.get("stage") != "dashboard completion"
+                 and (i := _agent_index(e.get("stage"))) is not None), None)
+    accepted = accepted_work(state)
     groups = []
     for index, agent in enumerate(AGENTS):
-        own = [e for e in events if _agent_index(e.get("stage")) == index]
+        own = [e for e in events if _agent_index(e.get("stage")) == index
+               and (e.get("stage"), e.get("kind")) != ("dashboard completion", "failure")]
         times = [t for t in map(_time, own) if t]
         if not own:
             status = "pending"
         elif run_status == "complete":
             status = "complete"
-        elif _agent_index(last_stage) == index:
-            status = "failed" if run_status == "failed" else "running"
-        else:
+        elif run_status == "failed" and index == last:
+            status = "failed"
+        elif accepted[index] or (last is not None and index < last):
             status = "complete"
+        else:
+            status = "running"
         groups.append({
             "number": index + 1, "name": agent["name"], "description": agent["description"],
             "stages": agent["stages"], "model": model_label(settings.get(agent["model_key"])),
             "seconds": (times[-1] - times[0]).total_seconds() if len(times) > 1 else 0.0,
-            "status": status,
+            "status": status, "state": CARD_STATES[status],
         })
     return groups
 
@@ -182,9 +198,9 @@ def story_cards(state: dict) -> dict[str, Any]:
         rationale = {f.get("name"): f.get("modelling_rationale", "") for f in plan.get("facts", [])}
         return {
             "question": str(summary.get("question", "")),
-            "noticed": _summary_cards(summary.get("observations")),
-            "assumed": _summary_cards(summary.get("assumptions")),
-            "unsettled": _summary_cards(summary.get("open_questions")),
+            "noticed": _summary_cards(summary.get("observations"))[:5],
+            "assumed": _summary_cards(summary.get("assumptions"))[:5],
+            "unsettled": _summary_cards(summary.get("open_questions"))[:5],
             "fact_notes": [{"fact": str(n.get("fact", "")), "headline": str(n.get("headline", "")),
                             "detail": rationale.get(n.get("fact"), "")}
                            for n in summary.get("fact_notes") or [] if isinstance(n, dict)],
@@ -194,8 +210,101 @@ def story_cards(state: dict) -> dict[str, Any]:
     return {
         "question": request_line,
         "noticed": [_card(narration)] if narration else [],
-        "assumed": [_card(t) for t in plan.get("assumptions", [])],
-        "unsettled": [_card(t) for t in plan.get("unresolved_questions", [])],
+        "assumed": [_card(t) for t in plan.get("assumptions", [])][:5],
+        "unsettled": [_card(t) for t in plan.get("unresolved_questions", [])][:5],
         "fact_notes": [{"fact": f.get("name", ""), **_card(f.get("modelling_rationale", ""))}
                        for f in plan.get("facts", [])],
     }
+
+
+def target_model(state: dict) -> dict:
+    plan = state.get("plan", {})
+    return plan.get("target_model", plan)
+
+
+def source_files(state: dict) -> list[dict]:
+    """Per source file: name, rows (None if unknown), column count and column profile rows."""
+    profiles = state.get("profiles", {})
+    files = []
+    for name in state.get("raw_names", []):
+        profile = profiles.get(name, {})
+        columns = profile.get("columns", [])
+        files.append({"name": name, "rows": profile.get("rows"), "column_count": len(columns),
+                      "profile": [{"Column": c["name"], "Type": c["type"], "Nulls": c["nulls"],
+                                   "Distinct values": c["distinct"], "Unique": c["unique"]} for c in columns]})
+    return files
+
+
+def model_rows(state: dict) -> list[dict]:
+    """Facts then dimensions: table, role, and what one row is."""
+    target = target_model(state)
+    return [{"Table": m["name"], "Role": role, "One row is": m["grain"].split(".")[0]}
+            for role, models in (("Fact", target.get("facts", [])), ("Dimension", target.get("dimensions", [])))
+            for m in models]
+
+
+def fact_notes(state: dict) -> list[dict]:
+    """Per fact: headline, detail, fallback (True when the headline is the bare fact name) and join rows."""
+    notes = {n["fact"]: n for n in story_cards(state)["fact_notes"]}
+    result = []
+    for fact in target_model(state).get("facts", []):
+        note = notes.get(fact["name"], {})
+        result.append({
+            "fact": fact["name"], "headline": note.get("headline") or fact["name"],
+            "fallback": not note.get("headline"), "detail": note.get("detail"),
+            "joins": [{"Joins to": link["dimension_model"],
+                       # Older records name the fact's one field instead of key pairs.
+                       "On": ", ".join(pair["fact_field"] for pair in link.get("key_pairs", []))
+                             or link.get("fact_output_field", "")}
+                      for link in fact.get("dimension_links", [])],
+        })
+    return result
+
+
+def data_test_line(state: dict) -> dict | None:
+    """Data tests passed and total (as shown in the header), and whether it passed first time; None without dbt results."""
+    if not state.get("dbt_results"):
+        return None
+    passed, _, total = metrics(state)["Data tests"].partition(" / ")
+    first_try = not state.get("repair_attempts") and len(state.get("dbt_attempts", [])) <= 1
+    return {"passed": passed, "total": total, "first_attempt": first_try}
+
+
+def analysis_sections(state: dict) -> list[dict]:
+    """Analysis sections by concept, in order. In a finished run, results with neither charts nor skipped charts are
+    left out; while a run is unfinished or after it failed, every result is kept. A finished record that predates
+    plot_attempts gets one entry for each default chart file."""
+    analyses = state.get("analysis", {}).get("analyses", [])
+    charts_all = state.get("charts", [])
+    findings = state.get("findings", [])
+    finished = state.get("status") not in ("running", "failed")
+    predates_attempts = finished and "plot_attempts" not in state
+    skips = [a for a in state.get("plot_attempts", []) if a.get("status") == "skipped"]
+    sections = []
+    for concept in dict.fromkeys(item.get("concept_id", item["title"]) for item in analyses):
+        related = [(i, a) for i, a in enumerate(analyses) if a.get("concept_id", a["title"]) == concept]
+        related = [(i, a) for i, a in related
+                   if not finished or predates_attempts or any(c["result_index"] == i for c in charts_all)
+                   or any(s.get("result_index") == i for s in skips)]
+        if not related:
+            continue
+        title = related[0][1]["title"]
+        results = []
+        for index, analysis in related:
+            charts = [c for c in charts_all if c["result_index"] == index]
+            skipped = [a for a in skips if a.get("result_index") == index]
+            if not charts and not skipped and predates_attempts:
+                charts = [{"title": analysis["title"], "file": f"chart_{index}.json"}]
+            finding = findings[index] if index < len(findings) else {}
+            methodology = finding.get("methodology") or {
+                "question": analysis.get("question"), "population": analysis.get("population_definition"),
+                "observation rule": analysis.get("observation_rule"), "grain": analysis.get("grain"),
+                "rationale": analysis.get("rationale"),
+            }
+            results.append({
+                "index": index, "analysis": analysis, "skipped": skipped,
+                "charts": [{**c, "show_title": len(charts) > 1 and c["title"] != title} for c in charts],
+                "calculation": {k: v for k, v in methodology.items() if v},
+            })
+        sections.append({"title": title, "question": related[0][1].get("question"), "results": results})
+    return sections

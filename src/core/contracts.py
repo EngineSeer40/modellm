@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-CONTRACT_VERSION = 5
+CONTRACT_VERSION = 7
 
 
 class Contract(BaseModel):
@@ -191,21 +191,21 @@ class FactPlan(Contract):
 
 class SummaryCard(Contract):
     headline: str = Field(
-        description="Plain English, 15 words or fewer, readable by a non-specialist"
+        description="One short point in plain English, 10 words at most, with no jargon or column names. Use a real figure where it helps, but only one that appears in the supplied profiles or candidate relationships; never estimate or calculate one. Leave the reason to the detail. For example, for a library: 310 of 4,000 loans have no member recorded"
     )
-    detail: str = Field(description="The plain explanation behind the headline")
+    detail: str = Field(description="The plain explanation behind the headline, in one or two short sentences. Say only what the data shows. The same rule applies to figures here. When a value is missing, say that it is missing and what that limits, never why it is missing or what kind of customer or sale it might be")
 
 
 class FactNote(Contract):
     fact: str = Field(description="The fact model name")
     headline: str = Field(
-        description="Plain English, 15 words or fewer, saying what this fact records"
+        description="One short plain-English sentence, 18 words at most, as you would say it to the person who asked, on why you built it this way for their question. Give the main reason, not every use. For example, for a library: We kept every loan separate, so late returns can be counted for each book and each member"
     )
 
 
 class PlanSummary(Contract):
     question: str = Field(
-        description="One-line plain-English summary of the business question"
+        description="What the person wants to know, as one plain-English question of 15 words at most that covers every topic in the request and names no charts. For example, for a library: Which branches are busiest, which members stop borrowing, and do reminders help?"
     )
     observations: list[SummaryCard] = Field(
         description="What you noticed in the source data that shaped the model"
@@ -214,7 +214,7 @@ class PlanSummary(Contract):
         description="The plan's assumptions restated as headlines: same items, same order, detail is the plain explanation. Adds no new caveats."
     )
     open_questions: list[SummaryCard] = Field(
-        description="The plan's unresolved_questions restated as headlines: same items, same order, detail is the plain explanation. Adds no new caveats."
+        description="The plan's unresolved_questions restated as headlines, each asked as a question: same items, same order, detail is the plain explanation. Adds no new caveats."
     )
     fact_notes: list[FactNote] = Field(description="One entry per fact")
 
@@ -256,12 +256,16 @@ class DimensionalPlan(Contract):
         return self
 
 
+FIELD_ROLE_DESCRIPTION = "essential: the reader must be able to see this field to answer the question. supporting: it explains or qualifies what is essential, such as an identifier, a denominator or a sample count. Mark only what the question needs as essential."
+
+
 class AnalysisDimension(Contract):
     field: str
     semantic_type: Literal[
         "temporal", "categorical", "ordinal", "geographic", "identifier", "other"
-    ]
+    ] = Field(description="temporal: a date or time. categorical: names or groups with no order. ordinal: groups with a natural order. geographic: a place or a position on the ground, in any coordinate system; the description must say which system and unit. identifier: names one record. other: anything else, including a continuous numeric position or distance.")
     description: str = Field(description="Meaning of this returned column, including known units, coordinate reference system, bin boundaries or time grain where relevant. Define the data; leave visual channel decisions to Plotting.")
+    role: Literal["essential", "supporting"] | None = Field(default=None, description=FIELD_ROLE_DESCRIPTION)
 
 
 class RatioComponents(Contract):
@@ -282,9 +286,10 @@ class AnalysisMeasure(Contract):
         "numeric",
         "other",
     ]
-    description: str = Field(description="Quantity represented by this returned column, its known unit and calculation basis, such as a total, average, count or rate. Define the quantity rather than a visual channel; visualisation_goal distinguishes essential comparisons from supporting context.")
+    description: str = Field(description="Quantity represented by this returned column, its known unit and calculation basis, such as a total, average, count or rate. Define the quantity rather than a visual channel; role marks whether it is essential or supporting.")
     additivity: Literal["additive", "semi_additive", "non_additive"]
     components: RatioComponents | None = None
+    role: Literal["essential", "supporting"] | None = Field(default=None, description=FIELD_ROLE_DESCRIPTION)
 
 
 class SharedQualification(Contract):
@@ -293,7 +298,8 @@ class SharedQualification(Contract):
         description="Run-local qualification ID referenced by qualified queries",
     )
     sql: str = Field(min_length=1, description="SELECT over validated main models; may join them and must project every field required by its qualified views, including segmentation dimensions")
-    grain: str = Field(description="What one row of the base qualifying population represents")
+    row_key: list[str] | None = Field(default=None, description="Returned columns whose values together identify one row, read from the SQL as written. Empty list if no combination does.")
+    grain: str = Field(description="What one row of the base qualifying population represents. Must agree with row_key.")
     population_definition: str = Field(description="Base population interpretation; a view may select a subset and declares its own output population")
 
 
@@ -317,6 +323,12 @@ class QueryDefinition(Contract):
         return self
 
 
+class RequestedPlot(Contract):
+    plot: str = Field(description="Name from available_plots for the visual form the request asks for")
+    columns: dict[str, str] = Field(description="The plot's position and value arguments mapped to exact returned columns, such as x, y and z, or lat and lon. Leave colour, size, facets and hover to Plotting")
+    unmet: str | None = Field(default=None, description="Why these rows cannot be prepared for this plot, based on the facts returned about them. Null when they are prepared. Gaps in a grid are not a reason.")
+
+
 class AnalysisSpec(Contract):
     title: str = Field(description="Display name for this analytical result; do not promise a chart type or transformation the result cannot support")
     question: str = Field(description="Specific analytical question answered by this result, distinct from the broader original request")
@@ -331,9 +343,11 @@ class AnalysisSpec(Contract):
         description="Exact result column whose values identify alternate views. Each distinct value, including a null-valued group, creates a separate figure from matching rows. Selects rows, not measure columns or individual readings. Leave variant_field null to render the result once.",
     )
     rationale: str = Field(description="Why the SQL method, preparation and chosen observation grain answer the question, with evidence for methodological choices and limitations. Explain the analysis rather than prescribing visual channels, asserting outcomes or inventing renderer restrictions.")
-    grain: str = Field(description="What one result row represents")
+    row_key: list[str] | None = Field(default=None, description="Returned columns whose values together identify one row, read from the SQL as written. Empty list if no combination does.")
+    grain: str = Field(description="What one result row represents. Must agree with row_key.")
     dimensions: list[AnalysisDimension]
     measures: list[AnalysisMeasure]
+    requested_plot: RequestedPlot | None = Field(default=None, description="The visual form the original request names for this result, and the returned columns that give its positions and values. It records the request rather than choosing an encoding. Null when the request names no form.")
     visualisation_goal: str = Field(
         description="Essential comparisons, relationships or patterns from the original request that a reader should assess using the returned rows, distinguished from supporting context. State evidence-based data limitations and any unmet requirement. Leave visual channels to Plotting; do not replace the requested purpose with a fallback, promise uncomputed transformations or assert outcomes."
     )

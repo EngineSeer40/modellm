@@ -2,6 +2,7 @@
 
 import atexit
 import json
+import logging
 import os
 import signal
 import shutil
@@ -20,6 +21,10 @@ from .run import RunJob, RunRecord, RunState
 from .storage import artifact_bytes, cleanup_run_workspaces
 from .usage import estimate_usage_cost, summarize_usage
 from .workspace import RunWorkspace, atomic_json, validate_submission
+
+logger = logging.getLogger(__name__)
+
+COUNT_UNAVAILABLE = "Live runs are unavailable: today's run count could not be checked. Please try again later."
 
 
 class RunBudgetExceededError(RuntimeError):
@@ -65,7 +70,9 @@ class RunBudget:
         self.cost += cost
 
     def hooks(self, model, region, *, allow_unknown_usage=False):
+        from botocore.exceptions import ClientError, EventStreamError
         from strands.hooks.events import BeforeModelCallEvent, AfterModelCallEvent
+        from strands.types.exceptions import ModelThrottledException
         budget = self
 
         class BudgetHooks:
@@ -83,8 +90,16 @@ class RunBudget:
                 if event.stop_response:
                     budget.record_response(event.stop_response.message, model, region)
                 elif event.exception and self.pending:
-                    # A transport failure may already have incurred unreported usage.
-                    budget.usage_unknown = True
+                    refused = False
+                    if isinstance(event.exception, ModelThrottledException):
+                        cause = event.exception.__cause__
+                        # A stream cut off part-way (EventStreamError) may already have been billed.
+                        refused = isinstance(cause, ClientError) and not isinstance(cause, EventStreamError)
+                        logger.warning("Model call throttled; refused before it started: %s",
+                                       "yes" if refused else "not confirmed")
+                    if not refused:
+                        # A transport failure may already have incurred unreported usage.
+                        budget.usage_unknown = True
                 self.pending = False
         return BudgetHooks()
 
@@ -134,6 +149,11 @@ class RunManager:
         self.closed = threading.Event()
         self.supervisor = None
         self.last_submission = {}
+        # Set by an app that stops itself: says whether there is still time to start a run.
+        self.accepting = None
+        # Also set by such an app: the whole minutes until it closes, for the page.
+        self.minutes_left = None
+        self.ssm = None
         self.admission_path = self.root.parent / "runtime" / "admission.json"
         self.admission_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._cleanup()
@@ -149,9 +169,60 @@ class RunManager:
             with self.lock:
                 self._cleanup()
 
+    def _read_count(self) -> dict:
+        name = self.settings.daily_count_parameter
+        if not name:
+            try:
+                return json.loads(self.admission_path.read_text())
+            except FileNotFoundError:
+                return {}
+        try:
+            if self.ssm is None:
+                import boto3
+                from botocore.config import Config
+
+                # Short timeouts: the admission lock is held while these calls run.
+                self.ssm = boto3.client("ssm", region_name=self.settings.region, config=Config(
+                    connect_timeout=3, read_timeout=5, retries={"total_max_attempts": 2}))
+            admission = json.loads(self.ssm.get_parameter(Name=name)["Parameter"]["Value"])
+            count = admission.get("count", 0)
+            if type(count) is not int or count < 0:
+                raise ValueError(f"Invalid run count: {count!r}")
+            return admission
+        except Exception:
+            logger.exception("Could not read the daily run count from %s", name)
+            raise ValueError(COUNT_UNAVAILABLE) from None
+
+    def _write_count(self, admission: dict):
+        name = self.settings.daily_count_parameter
+        if not name:
+            atomic_json(self.admission_path, admission)
+            return
+        try:
+            self.ssm.put_parameter(Name=name, Value=json.dumps(admission), Type="String", Overwrite=True)
+        except Exception:
+            logger.exception("Could not write the daily run count to %s", name)
+            raise ValueError(COUNT_UNAVAILABLE) from None
+
+    def close_if_idle(self) -> bool:
+        """Refuse all further runs, unless one is going. True when it is safe to stop the process."""
+        # A submission that never releases the lock must not keep the process alive.
+        locked = self.lock.acquire(timeout=30)
+        try:
+            if self.active:
+                return False
+            self.closed.set()
+            return True
+        finally:
+            if locked:
+                self.lock.release()
+
     def submit(self, uploads: list[tuple[str, bytes]], request: str, owner: str) -> RunJob:
         validate_submission(uploads, request, self.settings)
         with self.lock:
+            if self.accepting and not self.accepting():
+                raise ValueError("The live app has reached its time limit and takes no new runs. "
+                                 "Please try again later.")
             if self.closed.is_set() or not self.settings.live_enabled:
                 raise ValueError("Live runs are currently disabled")
             if self.active:
@@ -167,10 +238,7 @@ class RunManager:
             if shutil.disk_usage(self.root).free < self.settings.workspace_bytes - cleanup["retained_bytes"]:
                 raise ValueError("Insufficient free disk space for the workspace allowance")
             day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-            try:
-                admission = json.loads(self.admission_path.read_text())
-            except FileNotFoundError:
-                admission = {}
+            admission = self._read_count()
             count = admission.get("count", 0) if admission.get("day") == day else 0
             check_limit(count + 1, self.settings.daily_runs, "Daily live runs")
             workspace = RunWorkspace.create(self.root, owner)
@@ -184,7 +252,7 @@ class RunManager:
                             "run_dir": str(workspace.run_dir), "request": request, "events": []})
                 self.active = workspace
                 # Persist admission before dispatch: a crash may consume a slot, never grant free runs.
-                atomic_json(self.admission_path, {"day": day, "count": count + 1})
+                self._write_count({"day": day, "count": count + 1})
                 self.last_submission = {key: value for key, value in self.last_submission.items()
                                         if cooldown and now - value < cooldown}
                 self.last_submission[owner] = now

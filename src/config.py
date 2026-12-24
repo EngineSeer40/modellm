@@ -47,6 +47,12 @@ class ReleaseSettings:
     spill_mb: int = 512
     workspace_bytes: int = 2 * 1024**3
     retention_seconds: int = 86400
+    # Read only by src.on_demand, the start command of an app that stops itself.
+    idle_stop_seconds: int = 900
+    max_lifetime_seconds: int = 3600
+    late_run_grace_seconds: int = 900
+    # SSM parameter holding the daily run count; unset keeps it in a local file.
+    daily_count_parameter: str | None = None
 
     @classmethod
     def from_env(cls):
@@ -62,13 +68,16 @@ class ReleaseSettings:
             values[name] = type(default)(value) if value is not None else default if prod else None
         for name, default in dict(dbt_seconds=180, read_seconds=180 if prod else 3600,
                                   threads=1, memory_mb=1024, spill_mb=512,
-                                  workspace_bytes=2*1024**3, retention_seconds=86400).items():
+                                  workspace_bytes=2*1024**3, retention_seconds=86400,
+                                  idle_stop_seconds=900, max_lifetime_seconds=3600,
+                                  late_run_grace_seconds=900).items():
             values[name] = int(os.environ.get(f"MODELLM_{name.upper()}", default))
         settings = cls(prod=prod, live_enabled=boolean("MODELLM_LIVE_ENABLED", not prod),
                        runs_root=str(Path(os.environ.get("MODELLM_RUNS_ROOT", "/data/runs" if prod else "runs")).resolve()),
                        region=os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION", "ap-southeast-2"),
                        model_id=os.environ.get("MODELLM_BEDROCK_MODEL_ID") or DEFAULT_MODEL,
                        plotting_model_id=os.environ.get("MODELLM_PLOTTING_MODEL_ID") or DEFAULT_PLOTTING_MODEL,
+                       daily_count_parameter=os.environ.get("MODELLM_DAILY_COUNT_PARAMETER") or None,
                        **values)
         settings.validate()
         return settings
@@ -85,7 +94,10 @@ class ReleaseSettings:
                     raise ValueError(f"No cost estimate available for configured model: {model}")
 
     def snapshot(self) -> dict:
-        return asdict(self)
+        """The settings as kept in run records, which visitors can read: no deployment resource names."""
+        values = asdict(self)
+        del values["daily_count_parameter"]
+        return values
 
 
 def check_limit(value: int | float, limit: int | float | None, label: str):

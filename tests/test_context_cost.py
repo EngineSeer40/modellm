@@ -96,7 +96,7 @@ def test_analysis_prompt_preserves_preview_controls_and_repair_context(monkeypat
     repaired = json.loads(captured[2][0][0][1]["text"])
     assert repaired["previous_analysis"] == previous.model_dump()
     assert repaired["previous_acceptance_error"] == "Rejected query"
-    first, second = [item[1]["tools"][-1].tool_spec for item in captured[:2]]
+    first, second = [item[1]["tools"][2].tool_spec for item in captured[:2]]
     assert first["name"] == second["name"] == "query_data"
     assert first["inputSchema"]["json"]["properties"]["limit"]["default"] == 500
     assert second["inputSchema"]["json"]["properties"]["limit"]["default"] == 20

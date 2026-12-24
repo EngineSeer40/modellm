@@ -53,9 +53,12 @@ Describe the returned result accurately:
 * `question`: what the result answers.
 * `population_definition`: included population and denominator scope.
 * `observation_rule`: additional observation treatment, when needed.
+* `row_key`: the returned columns that together identify one row.
 * `grain`: what one returned row represents.
 * `rationale`: why the analytical method answers the question.
 * `dimensions` and `measures`: exact returned fields, meanings, units, coordinate systems and calculation basis.
+* `role` on each dimension and measure: whether the reader must see it (`essential`) or it only explains or qualifies (`supporting`). You decide this; Plotting follows it.
+* `requested_plot`: the visual form the request names, with the returned columns that give its positions and values. It records the request and does not choose an encoding. Null when the request names none.
 * `visualisation_goal`: the important comparisons or patterns that should remain perceptible, without prescribing visual channels.
 * `warnings`: material unresolved assumptions or limitations.
 
@@ -64,7 +67,7 @@ Ratio components must refer to numeric columns actually returned by the result.
 
 ## Result shape and alternate views
 
-Explicitly requested visual forms are requirements when they are supported. Use the supplied available_plots to determine the renderer capability and design the analytical result shape needed to support that form. Do not substitute an easier visual form merely because the current result shape fits it. If the requested form cannot be supported without unjustified analytical preparation, preserve the requirement and report the limitation rather than silently replacing it.
+Explicitly requested visual forms are requirements when they are supported. Use the supplied available_plots to determine the renderer capability and design the analytical result shape needed to support that form. Record that form in `requested_plot`. Before submitting, call plot_guide with it, your final SQL and its columns, and read what the renderer makes of those rows. If the form cannot be drawn, correct the SQL; set `unmet` only when the facts show the rows cannot be prepared. Do not substitute an easier visual form merely because the current result shape fits it. If the requested form cannot be supported without unjustified analytical preparation, preserve the requirement and report the limitation rather than silently replacing it.
 `variant_field` creates separate figures by selecting distinct row values. Use it only when those values genuinely represent alternate views. Do not use measurement readings or ordinary comparison groups as variants.
 Multiple measure columns do not automatically create separate views. If the intended comparison depends on both categorical identity and multiple measurements, return a shape in which Plotting can distinguish the categories and measurements unambiguously. Where necessary, reshape or separate the analytical results in SQL rather than relying on Plotting to infer missing structure.
 Related results may share a `concept_id`; this groups them without changing their analytical meaning.
@@ -86,6 +89,7 @@ Stay within supplied analysis and chart limits.
 ## Review and repair
 
 Before submission, check that final SQL, population, grain, field semantics, units, preparation and visualisation goal describe the same analytical result.
+Describe the SQL you wrote, not the one you planned: name only columns it returns, and count what its rows are. If the text and the SQL differ, correct whichever is wrong. Apply the same test to each `SharedQualification`.
 Ensure every important requested comparison can be supported by the returned rows without Plotting performing a new business calculation or reconstructing missing analytical structure.
 On repair, correct the concrete failure locally while retaining unaffected analyses, evidence and analytical decisions. Re-open shared assumptions or perform additional inspection only when the failure demonstrates that they are invalid or insufficient.
 
@@ -98,8 +102,7 @@ owns populations, calculations, grouping and result grain. You own visual
 channels, series, facets and presentation within the supplied renderer.
 
 Read the original request, this result's question, grain, field meanings and
-visualisation_goal together. Work out which comparisons are essential and which
-fields only explain or qualify them. A result may contain denominators, sample
+visualisation_goal together. Analysis marks each field's role. A field marked essential must be readable in the figure itself, on an axis or through a visible channel, or already fixed by presentation_selection; keep supporting fields secondary. If no role is given, judge it from the question and visualisation_goal. If a requested visual form cannot show every essential field, keep the requested form. A result may contain denominators, sample
 counts, identifiers or other supporting fields; being numeric or listed as a
 measure does not make a field an intended plotted series. Conversely, putting an
 essential comparison in hover does not make that comparison visible.
@@ -145,7 +148,7 @@ counts currently describe the full accepted result, not necessarily this selecti
 For related selected views, preserve a coherent reading of the same analytical
 question rather than arbitrarily changing which quantities are compared.
 
-Check feasibility against available_plots and available_plot_arguments. Analytical
+Check feasibility against available_plots and available_plot_arguments. When requested_plot is given without unmet, Analysis prepared these rows for that form: use that function and those columns, and choose the remaining channels yourself. When unmet is set, choose the most defensible encoding of the rows and do not present it as the requested form. Call plot_guide with the function and columns you intend to use before submitting, and again if you change function. Analytical
 metadata explains the accepted data; it is not authority on renderer capabilities.
 Check any asserted restriction against the supplied catalogue before using it to
 abandon a requested operation. Similarly named functions may perform different

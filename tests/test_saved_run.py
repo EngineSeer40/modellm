@@ -8,6 +8,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from src.ui.saved_run import load_saved_run
+from tests.test_run_page import files_sent, page_html
 
 
 def test_saved_run_uses_copied_artifacts_and_never_starts_execution(tmp_path, monkeypatch):
@@ -42,17 +43,16 @@ def test_saved_run_uses_copied_artifacts_and_never_starts_execution(tmp_path, mo
     root = Path(__file__).resolve().parents[1]
     app = AppTest.from_file(root / "app.py").run(timeout=20)
     assert not app.exception
-    assert not app.tabs[1].warning
-    assert app.session_state["ui_surface"] == "1 · Data"
-    assert len(app.get("plotly_chart")) == 1
+    assert not any("unavailable" in w.value for w in app.warning)  # the copied database is read
+    assert 'data-follow="4"' in page_html(app)
+    assert list(files_sent(app)) == ["chart-0-0.json"]
     assert not app.get("file_uploader")
     assert not any(button.label == "Start Modelling" for button in app.button)
     assert not any("expired" in message.value for message in app.info)
-    assert [tab.label for tab in app.tabs] == ["Run", "1 · Data", "2 · What the agent noticed", "3 · The model", "4 · Why it's built this way", "5 · Analysis", "Inspect"]
-    links = [button.proto.url for button in app.get("link_button")]
-    assert links == ([trace_url] if trace_url else [])
+    assert not app.tabs
+    assert page_html(app).count(f'href="{trace_url}"') == 1
     app.run(timeout=20)
-    assert not app.exception and len(app.get("plotly_chart")) == 1
+    assert not app.exception and list(files_sent(app)) == ["chart-0-0.json"]
     # Relocating a run must not change its recorded original result on disk.
     assert json.loads((snapshot / "result.json").read_text()) == state
 

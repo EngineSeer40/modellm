@@ -2,14 +2,19 @@
 
 import asyncio
 import json
+import re
 import subprocess
 import sys
 import time
 from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from botocore.exceptions import ClientError, EventStreamError
 from strands import Agent
+from strands.types.exceptions import ModelThrottledException
 
 from src.config import DEFAULT_MODEL, ReleaseSettings, use_settings
 from src.core.contracts import DbtFile, DimensionalPlan, PlottingPlan
@@ -155,6 +160,69 @@ def test_sdk_internal_cycles_share_one_budget():
     assert budget.cost > 0 and not budget.usage_unknown
 
 
+class FailingModel(LocalModel):
+    """Fails the first call as the provider would, then answers."""
+
+    def __init__(self, error, *, started=False):
+        super().__init__([("PlottingPlan", {"function":"bar", "columns":{}, "filters":[], "options":{}})])
+        self.error, self.started = error, started
+        self.attempts = 0
+
+    async def stream(self, *args, **kwargs):
+        self.attempts += 1
+        if self.attempts == 1:
+            if self.started:
+                yield {"messageStart": {"role": "assistant"}}
+            raise self.error
+        async for event in super().stream(*args, **kwargs):
+            yield event
+
+
+def throttled(cause_type):
+    error = ModelThrottledException("Too many requests")
+    error.__cause__ = cause_type({"Error": {"Code": "ThrottlingException", "Message": "Too many requests"}},
+                                 "ConverseStream")
+    return error
+
+
+def run_with_budget(model, monkeypatch):
+    async def no_wait(delay):
+        pass
+    monkeypatch.setattr("strands.event_loop._retry.asyncio", SimpleNamespace(sleep=no_wait))
+    budget = RunBudget(ReleaseSettings(max_cost_usd=3))
+    agent = Agent(model=model, callback_handler=None, hooks=[budget.hooks(DEFAULT_MODEL, "ap-southeast-2")])
+    async def consume():
+        async for _ in agent.stream_async("plot", structured_output_model=PlottingPlan):
+            pass
+    return budget, lambda: asyncio.run(consume())
+
+
+def test_refused_call_is_retried_with_usage_still_known(monkeypatch, caplog):
+    model = FailingModel(throttled(ClientError))
+    budget, run = run_with_budget(model, monkeypatch)
+    run()
+    assert model.attempts == 2 and budget.calls == 2
+    assert budget.cost > 0 and not budget.usage_unknown
+    assert "refused before it started: yes" in caplog.text
+
+
+def test_call_cut_off_part_way_stops_the_run(monkeypatch, caplog):
+    model = FailingModel(throttled(EventStreamError), started=True)
+    budget, run = run_with_budget(model, monkeypatch)
+    with pytest.raises(Exception, match="usage or pricing"):
+        run()
+    assert model.attempts == 1 and budget.calls == 1 and budget.usage_unknown
+    assert "refused before it started: not confirmed" in caplog.text
+
+
+def test_connection_error_still_marks_usage_unknown(monkeypatch):
+    model = FailingModel(ConnectionError("connection reset"))
+    budget, run = run_with_budget(model, monkeypatch)
+    with pytest.raises(Exception, match="connection reset"):
+        run()
+    assert model.attempts == 1 and budget.calls == 1 and budget.usage_unknown
+
+
 def test_missing_usage_and_cache_pricing_cannot_count_as_free():
     budget = RunBudget(ReleaseSettings(max_cost_usd=3))
     budget.before_model()
@@ -257,7 +325,8 @@ def test_live_access_is_public_when_enabled(tmp_path, monkeypatch, prod, live_en
     app = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py").run(timeout=15)
     try:
         assert not app.exception
-        assert [tab.label for tab in app.tabs] == ["Run", "1 · Data", "2 · What the agent noticed", "3 · The model", "4 · Why it's built this way", "5 · Analysis", "Inspect"]
+        assert not app.tabs
+        assert [e.proto.component_name for e in app.get("bidi_component")] == ["factflow_top", "factflow_run"]
         assert bool(app.get("file_uploader")) == (live_enabled == "true")
         assert "result" not in app.session_state
         assert not any("example" in button.label.lower() for button in app.button)
@@ -269,60 +338,168 @@ def test_live_access_is_public_when_enabled(tmp_path, monkeypatch, prod, live_en
         run_manager.clear()
 
 
-@pytest.mark.parametrize("demo", ["survey", "churn"])
-def test_demo_inputs_fill_editable_draft_and_use_normal_submission(tmp_path, monkeypatch, demo):
-    from io import BytesIO
+@pytest.fixture
+def form(tmp_path, monkeypatch):
+    """The app with a stand-in for what only a browser can do: choosing files in the uploader, and the × in the
+    "Your data" card. Both run the app's real callbacks. Submissions are captured; no model runs."""
+    import streamlit as st
     from streamlit.testing.v1 import AppTest
-    from src.ui.app import DEMO_DATASETS, run_manager
-
-    filenames, question = DEMO_DATASETS[demo]
+    import src.ui.app as ui
 
     monkeypatch.setenv("MODELLM_PROD", "false")
     monkeypatch.setenv("MODELLM_LIVE_ENABLED", "true")
     monkeypatch.setenv("MODELLM_RUNS_ROOT", str(tmp_path / "runs"))
-    submissions = []
+    picked, removed, submissions = [], [], []
 
-    def capture_submission(self, uploads, request, owner):
+    def uploader(label, *, key, on_change, args, **kwargs):
+        assert kwargs["accept_multiple_files"]
+        if picked:
+            st.session_state[key] = picked.pop(0)
+            on_change(*args)
+
+    real_mount = ui.mount
+
+    def mount(name, data, on_remove):
+        real_mount(name, data, on_remove)
+        if name == "run" and removed:
+            with monkeypatch.context() as patch:
+                patch.setattr(ui.st, "session_state", _State(st.session_state, ff_run=removed.pop(0)))
+                on_remove()
+
+    def submit(self, uploads, request, owner):
         submissions.append((uploads, request))
         raise ValueError("Submission captured without running a model")
 
-    monkeypatch.setattr(RunManager, "submit", capture_submission)
-    run_manager.clear()
-    root = Path(__file__).resolve().parents[1]
-    app = AppTest.from_file(root / "app.py").run(timeout=15)
-    try:
-        # Switching demos and clicking the same demo again each replace the draft.
-        other = "churn" if demo == "survey" else "survey"
-        for version, selected_demo in enumerate((other, demo, demo), start=1):
-            next(b for b in app.button if b.label == f"Add {selected_demo.title()} Demo").click().run(timeout=15)
-            assert not app.exception and not submissions
-            assert app.text_area[0].value == DEMO_DATASETS[selected_demo][1].strip()
-            assert len(app.get("file_uploader")) == 1
-            assert app.session_state["_upload_version"] == version
-            assert "_pending_demo_uploads" not in app.session_state
-        assert app.text_area[0].value == question.strip()
-        assert not any(str(button.key).startswith("remove_demo_") for button in app.button)
-        # AppTest cannot execute browser JavaScript. Supply the files returned by
-        # the native uploader after selection/removal; the bridge is browser-tested.
-        selected = []
-        for name in filenames[:-1]:
-            file = BytesIO((root / "samples" / demo / name).read_bytes())
+    monkeypatch.setattr(ui.st, "file_uploader", uploader)
+    monkeypatch.setattr(ui, "mount", mount)
+    monkeypatch.setattr(RunManager, "submit", submit)
+    ui.run_manager.clear()
+    app = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py").run(timeout=15)
+
+    def choose(*files):
+        batch = []
+        for name, data in files:
+            file = BytesIO(data)
             file.name = name
-            selected.append(file)
-        monkeypatch.setattr("src.ui.app.st.file_uploader", lambda *args, **kwargs: selected)
+            batch.append(file)
+        picked.append(batch)
         app.run(timeout=15)
-        app.text_area[0].set_value("My edited question").run(timeout=15)
-        next(b for b in app.button if b.label == "Start Modelling").click().run(timeout=15)
+        app.run(timeout=15)  # a real callback runs before the script; this draws what it left
+
+    def press(label):
+        next(b for b in app.button if b.label == label).click().run(timeout=15)
         assert not app.exception
-        uploads, request = submissions[0]
-        assert request == "My edited question"
-        assert dict(uploads) == {
-            name: (root / "samples" / demo / name).read_bytes()
-            for name in filenames[:-1]
-        }
+
+    def remove(name):
+        removed.append(SimpleNamespace(remove=name))
+        app.run(timeout=15)
+        app.run(timeout=15)  # the fragment asks for the whole page again
+        assert not app.exception
+
+    def start(question="My question"):
+        app.text_area[0].set_value(question).run(timeout=15)
+        press("Start Modelling")
+
+    def listed():
+        sent = json.loads(app.get("bidi_component")[1].proto.json)["html"]
+        return re.findall(r'data-remove="([^"]+)"', sent)
+
+    try:
+        yield SimpleNamespace(app=app, choose=choose, press=press, remove=remove, start=start, listed=listed,
+                              submissions=submissions)
     finally:
-        run_manager().shutdown()
-        run_manager.clear()
+        ui.run_manager().shutdown()
+        ui.run_manager.clear()
+
+
+class _State:
+    """Session state with a component's trigger value in it, which a test cannot set."""
+
+    def __init__(self, real, **triggers):
+        self.__dict__.update(real=real, triggers=triggers)
+
+    def __getitem__(self, key):
+        return self.triggers[key] if key in self.triggers else self.real[key]
+
+    def __setitem__(self, key, value):
+        self.real[key] = value
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+
+def _sample(demo, name):
+    return (Path(__file__).resolve().parents[1] / "samples" / demo / name).read_bytes()
+
+
+def _notices(app):
+    return " ".join(e.proto.body for e in app.get("html") if 'role="alert"' in e.proto.body)
+
+
+@pytest.mark.parametrize("demo", ["survey", "churn"])
+def test_demo_inputs_fill_editable_draft_and_use_normal_submission(form, demo):
+    from src.ui.app import DEMO_DATASETS
+
+    filenames, question = DEMO_DATASETS[demo]
+    other = "churn" if demo == "survey" else "survey"
+    form.choose(("mine.csv", b"id\n1\n"))
+    # Switching demos and clicking the same demo again each replace the whole list and the question.
+    for selected in (other, demo, demo):
+        form.press(f"Add {selected.title()} Demo")
+        assert not form.submissions
+        assert form.app.text_area[0].value == DEMO_DATASETS[selected][1].strip()
+        assert form.listed() == list(DEMO_DATASETS[selected][0])
+    assert form.app.text_area[0].value == question.strip()
+    form.remove(filenames[-1])
+    assert form.listed() == list(filenames[:-1])
+    form.start("My edited question")
+    uploads, request = form.submissions[0]
+    assert request == "My edited question"
+    assert uploads == [(name, _sample(demo, name)) for name in filenames[:-1]]
+
+
+def test_uploads_add_up_replace_by_name_and_are_removed_one_at_a_time(form):
+    form.choose(("a.csv", b"1"), ("b.csv", b"2"))
+    form.choose(("c.json", b"3"))
+    form.choose(("a.csv", b"new"), ("notes.txt", b"no"))
+    assert form.listed() == ["a.csv", "b.csv", "c.json"]
+    form.remove("b.csv")
+    assert form.listed() == ["a.csv", "c.json"]
+    form.start()
+    assert form.submissions == [([("a.csv", b"new"), ("c.json", b"3")], "My question")]
+
+
+def test_a_refused_file_type_is_not_added(form):
+    form.choose(("notes.txt", b"no"), ("a.csv", b"1"))
+    assert form.listed() == ["a.csv"]
+
+
+def test_form_refuses_with_a_message_and_keeps_files_and_question(form):
+    form.start("")
+    assert "Describe the business question" in _notices(form.app)
+    form.choose(("a.csv", b"1"))
+    form.start()
+    assert "between 2 and 6" in _notices(form.app) and not form.submissions
+    form.choose(("b.csv", b"2"))
+    form.start()
+    assert "Submission captured" in _notices(form.app)
+    form.app.run(timeout=15)
+    form.press("Start Modelling")
+    assert form.submissions[0] == form.submissions[1] == ([("a.csv", b"1"), ("b.csv", b"2")], "My question")
+
+
+def test_there_is_no_form_while_a_run_works_or_after_it(form):
+    from concurrent.futures import Future
+    form.press("Add Churn Demo")
+    form.app.session_state["_run_job"] = {"workspace": SimpleNamespace(result_path=Path("/nonexistent")),
+                                          "future": Future(), "current": {"status": "running", "events": []}}
+    form.app.run(timeout=15)
+    assert not form.app.button and not form.app.text_area
+    del form.app.session_state["_run_job"]
+    form.app.session_state["result"] = {"status": "failed", "run_id": "x", "request": "old", "events": [],
+                                        "run_dir": "/nonexistent"}
+    form.app.run(timeout=15)
+    assert not form.app.exception and not form.app.button and not form.app.text_area
 
 
 def test_nested_cte_alias_cannot_authorize_a_real_table():
@@ -376,3 +553,16 @@ def test_deployment_bootstrap_separates_github_trust_and_role_passing():
         assert auth["aws-secret-access-key"] == "${{ secrets.AWS_SECRET_ACCESS_KEY }}"
         assert auth["role-to-assume"] == "${{ vars." + variable + " }}"
         assert auth["role-skip-session-tagging"] == "true"
+
+
+@pytest.mark.parametrize("enabled, public, shown", [
+    ("true", "true", True), ("true", "false", False), ("false", "true", False),
+])
+def test_the_upload_form_says_when_traces_are_public(form, monkeypatch, enabled, public, shown):
+    monkeypatch.setenv("MODELLM_LANGFUSE_ENABLED", enabled)
+    monkeypatch.setenv("MODELLM_LANGFUSE_PUBLIC", public)
+    form.app.run(timeout=15)
+    line = next(e.proto.body for e in form.app.get("html") if 'class="ff-limits"' in e.proto.body)
+    notice = ('<p class="ff-limits">Samples of your data will be publicly readable in the run\'s trace. '
+              "Don't upload anything private.</p>")
+    assert (notice in line) == shown

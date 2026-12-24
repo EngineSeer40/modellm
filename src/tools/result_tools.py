@@ -8,11 +8,13 @@ from typing import Callable
 from uuid import uuid4
 
 from ..database import connect
+import pandas as pd
 from strands import tool
 
 from src.core.contracts import (
-    AnalysisFinding, AnalysisSpec, EvidenceRequest, finding_statement_structure_errors,
+    AnalysisFinding, AnalysisSpec, EvidenceRequest, ResultFilter, finding_statement_structure_errors,
 )
+from ..visualisation import describe_plot_views, filter_frame, plot_capabilities, plot_guidance
 
 
 def quoted(name: str) -> str:
@@ -57,13 +59,16 @@ class EvidenceRegistry:
 
 class DuckDBResultTools:
     def __init__(self, database: Path, relation: str, columns: set[str] | dict[str, str],
-                 spec: AnalysisSpec | None = None, registry: EvidenceRegistry | None = None):
+                 spec: AnalysisSpec | None = None, registry: EvidenceRegistry | None = None,
+                 frame: pd.DataFrame | None = None, selection: list[ResultFilter] | None = None):
         self.database = database
         self.relation = relation
         self.columns = set(columns)
         self.column_types = columns if isinstance(columns, dict) else {}
         self.spec = spec
         self.registry = registry
+        self.frame = frame
+        self.selection = selection or []
         if registry and registry.relation != relation:
             raise ValueError("Evidence registry and result relation differ")
 
@@ -87,6 +92,18 @@ class DuckDBResultTools:
             ).fetchall()
         return {"field": field, "truncated": len(rows) > limit,
                 "values": [{"value": value, "count": count} for value, count in rows[:limit]]}
+
+    @tool
+    def plot_guide(self, plot: str, columns: dict | None = None) -> dict:
+        """Return how to prepare rows for one plot from available_plots and, given its position
+        and value columns, what the renderer makes of those rows.
+        """
+        if plot not in plot_capabilities():
+            raise ValueError(f"Unknown plot: {plot}. Use a name from available_plots.")
+        facts = None
+        if columns is not None and self.frame is not None:
+            facts = describe_plot_views(filter_frame(self.frame, self.selection), plot, columns)[1]
+        return plot_guidance(plot, facts)
 
     def inspect(self, request: EvidenceRequest) -> dict:
         if self.registry is None:

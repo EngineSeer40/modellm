@@ -17,9 +17,6 @@ Parameters:
   VpcId:
     Type: AWS::EC2::VPC::Id
     Description: Same VPC as the application CFN_PARAMETERS
-  HostedZoneId:
-    Type: String
-    Description: Existing Route 53 zone used by the application stack during ALB/DNS teardown
 Resources:
   # Programmatic access works without an account-level OIDC provider. No console login or keys are created here.
   CredentialsUser:
@@ -134,6 +131,7 @@ Resources:
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ApplicationStackName}-ExecutionRole-*'
                   - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ApplicationStackName}-TaskRole-*'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ApplicationStackName}-StartFunctionRole-*'
               - Effect: Allow
                 Action: iam:PassRole
                 Resource:
@@ -142,32 +140,43 @@ Resources:
                 Condition:
                   StringEquals: {iam:PassedToService: ecs-tasks.amazonaws.com}
               - Effect: Allow
-                Action: iam:CreateServiceLinkedRole
-                Resource:
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/ecs.amazonaws.com/AWSServiceRoleForECS*'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/elasticloadbalancing.amazonaws.com/AWSServiceRoleForElasticLoadBalancing*'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/ecs.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_ECSService'
+                Action: iam:PassRole
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ApplicationStackName}-StartFunctionRole-*'
                 Condition:
-                  StringEquals:
-                    iam:AWSServiceName: [ecs.amazonaws.com, elasticloadbalancing.amazonaws.com, ecs.application-autoscaling.amazonaws.com]
+                  StringEquals: {iam:PassedToService: lambda.amazonaws.com}
+              - Effect: Allow
+                Action: iam:CreateServiceLinkedRole
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/ecs.amazonaws.com/AWSServiceRoleForECS*'
+                Condition:
+                  StringEquals: {iam:AWSServiceName: ecs.amazonaws.com}
               - Effect: Allow
                 Action:
-                  - application-autoscaling:RegisterScalableTarget
-                  - application-autoscaling:DeregisterScalableTarget
-                  - application-autoscaling:DescribeScalableTargets
-                  - application-autoscaling:DescribeScheduledActions
-                  - application-autoscaling:PutScheduledAction
-                  - application-autoscaling:DeleteScheduledAction
-                  - application-autoscaling:ListTagsForResource
-                  - application-autoscaling:TagResource
-                  - application-autoscaling:UntagResource
-                  # Listed by the ScalableTarget resource handler for create and update (CloudFormation registry schema).
-                  - cloudwatch:DescribeAlarms
-                  - cloudwatch:PutMetricAlarm
-                  - cloudwatch:DeleteAlarms
-                Resource: '*'
-                Condition:
-                  StringEquals: {aws:RequestedRegion: !Ref 'AWS::Region'}
+                  - lambda:CreateFunction
+                  - lambda:DeleteFunction
+                  - lambda:UpdateFunctionCode
+                  - lambda:UpdateFunctionConfiguration
+                  # The function resource handler makes several GetFunction* reads after create and update.
+                  - lambda:GetFunction*
+                  - lambda:GetRuntimeManagementConfig
+                  - lambda:ListTags
+                  - lambda:TagResource
+                  - lambda:UntagResource
+                  - lambda:CreateFunctionUrlConfig
+                  - lambda:UpdateFunctionUrlConfig
+                  - lambda:DeleteFunctionUrlConfig
+                  - lambda:AddPermission
+                  - lambda:RemovePermission
+                  - lambda:GetPolicy
+                Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ApplicationStackName}-StartFunction-*'
+              - Effect: Allow
+                Action:
+                  - ssm:PutParameter
+                  - ssm:GetParameters
+                  - ssm:DeleteParameter
+                  - ssm:AddTagsToResource
+                  - ssm:RemoveTagsFromResource
+                  - ssm:ListTagsForResource
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ApplicationStackName}-DailyCount'
               - Effect: Allow
                 Action:
                   - ecs:CreateCluster
@@ -175,51 +184,15 @@ Resources:
                   - ecs:UpdateCluster
                   - ecs:UpdateClusterSettings
                   - ecs:PutClusterCapacityProviders
-                  - ecs:CreateService
-                  - ecs:UpdateService
-                  - ecs:DeleteService
                   - ecs:DeleteTaskDefinitions
-                  # Current CloudFormation service handlers inspect deployment progress.
-                  - ecs:DescribeServiceDeployments
-                  - ecs:ListServiceDeployments
-                  - ecs:StopServiceDeployment
                   - ecs:TagResource
                   - ecs:UntagResource
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:cluster/${ApplicationStackName}-Cluster-*'
-                  - !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:service/${ApplicationStackName}-Cluster-*/*'
-                  - !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:service-deployment/${ApplicationStackName}-Cluster-*/*/*'
                   - !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${ApplicationStackName}-TaskDefinition-*:*'
               - Effect: Allow
                 # CloudFormation deregisters task definitions against Resource "*" during replacement/rollback.
-                Action: [ecs:RegisterTaskDefinition, ecs:DeregisterTaskDefinition, ecs:DescribeClusters, ecs:DescribeServices, ecs:DescribeTaskDefinition, ecs:ListTagsForResource]
-                Resource: '*'
-                Condition:
-                  StringEquals: {aws:RequestedRegion: !Ref 'AWS::Region'}
-              # Keep these permissions until the application stack has deleted its ALB and alias record.
-              - Effect: Allow
-                Action:
-                  - elasticloadbalancing:CreateLoadBalancer
-                  - elasticloadbalancing:DeleteLoadBalancer
-                  - elasticloadbalancing:ModifyLoadBalancerAttributes
-                  - elasticloadbalancing:SetSecurityGroups
-                  - elasticloadbalancing:SetSubnets
-                  - elasticloadbalancing:CreateTargetGroup
-                  - elasticloadbalancing:DeleteTargetGroup
-                  - elasticloadbalancing:ModifyTargetGroup
-                  - elasticloadbalancing:ModifyTargetGroupAttributes
-                  - elasticloadbalancing:RegisterTargets
-                  - elasticloadbalancing:DeregisterTargets
-                  - elasticloadbalancing:CreateListener
-                  - elasticloadbalancing:DeleteListener
-                  - elasticloadbalancing:ModifyListener
-                  - elasticloadbalancing:AddListenerCertificates
-                  - elasticloadbalancing:RemoveListenerCertificates
-                  - elasticloadbalancing:AddTags
-                  - elasticloadbalancing:RemoveTags
-                Resource: !Sub 'arn:${AWS::Partition}:elasticloadbalancing:${AWS::Region}:${AWS::AccountId}:*'
-              - Effect: Allow
-                Action: ['elasticloadbalancing:Describe*']
+                Action: [ecs:RegisterTaskDefinition, ecs:DeregisterTaskDefinition, ecs:DescribeClusters, ecs:DescribeTaskDefinition, ecs:ListTagsForResource]
                 Resource: '*'
                 Condition:
                   StringEquals: {aws:RequestedRegion: !Ref 'AWS::Region'}
@@ -255,7 +228,9 @@ Resources:
                   StringEquals: {aws:RequestedRegion: !Ref 'AWS::Region'}
               - Effect: Allow
                 Action: [logs:CreateLogGroup, logs:DeleteLogGroup, logs:PutRetentionPolicy, logs:DeleteRetentionPolicy, logs:TagLogGroup, logs:UntagLogGroup, logs:ListTagsLogGroup, logs:TagResource, logs:UntagResource, logs:ListTagsForResource, logs:GetDataProtectionPolicy]
-                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${ApplicationStackName}-Logs-*'
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${ApplicationStackName}-Logs-*'
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${ApplicationStackName}-StartFunctionLogs-*'
               - Effect: Allow
                 # Read checks declared by the current CloudFormation log-group schema.
                 Action: [logs:DescribeLogGroups, logs:DescribeIndexPolicies, logs:DescribeResourcePolicies]
@@ -265,15 +240,6 @@ Resources:
               - Effect: Allow
                 Action: [budgets:ViewBudget, budgets:ModifyBudget]
                 Resource: !Sub 'arn:${AWS::Partition}:budgets::${AWS::AccountId}:budget/${ApplicationStackName}-cost-alert'
-              - Effect: Allow
-                Action:
-                  - route53:ChangeResourceRecordSets
-                  - route53:GetHostedZone
-                  - route53:ListResourceRecordSets
-                Resource: !Sub 'arn:${AWS::Partition}:route53:::hostedzone/${HostedZoneId}'
-              - Effect: Allow
-                Action: route53:GetChange
-                Resource: !Sub 'arn:${AWS::Partition}:route53:::change/*'
 Outputs:
   CredentialsUserName: {Value: !Ref CredentialsUser}
   BuildRoleArn: {Value: !GetAtt BuildRole.Arn}

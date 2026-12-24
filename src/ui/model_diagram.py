@@ -2,6 +2,8 @@
 
 from html import escape
 
+_SIZE = 13.6  # the page's small text; the diagram is a frame of its own, without the style sheet
+
 
 def model_diagram(target, schemas, *, fact_name=None, all_fields=False, dark=False):
     facts = [f for f in target.get("facts", []) if fact_name is None or f["name"] == fact_name]
@@ -15,7 +17,7 @@ def model_diagram(target, schemas, *, fact_name=None, all_fields=False, dark=Fal
         ("#111827", "#E5E7EB", "#374151", "#9CA3AF") if dark else
         ("#FFFFFF", "#172033", "#CBD5E1", "#64748B")
     )
-    def text(x, y, value, *, fill=foreground, size=12, bold=False, max_chars=38):
+    def text(x, y, value, *, fill=foreground, size=_SIZE, bold=False, max_chars=38):
         value = str(value)
         label = value if len(value) <= max_chars else value[:max_chars-1] + "…"
         return (f'<text x="{x}" y="{y}" fill="{fill}" font-size="{size}" '
@@ -38,16 +40,16 @@ def model_diagram(target, schemas, *, fact_name=None, all_fields=False, dark=Fal
             card = [f'<rect x="{x}" y="{y}" width="{card_width}" height="{height}" rx="8" fill="{background}" stroke="{border}"/>',
                     f'<path d="M{x+8},{y} H{x+card_width-8} Q{x+card_width},{y} {x+card_width},{y+8} V{y+44} H{x} V{y+8} Q{x},{y} {x+8},{y}" fill="{accent}"/>',
                     text(x+12, y+19, name, fill="#FFFFFF", bold=True, max_chars=43),
-                    text(x+12, y+35, role.upper(), fill="#FFFFFF", size=10)]
+                    text(x+12, y+35, role.upper(), fill="#FFFFFF")]
             for i, field in enumerate(visible):
                 field_y = y + 65 + i * row_height
                 card.append(text(x+12, field_y+4, field, bold=field in keys, max_chars=30))
-                card.append(text(x+260, field_y+4, schema.get(field, ""), fill=muted, size=10, max_chars=10))
+                card.append(text(x+250, field_y+4, schema.get(field, ""), fill=muted, max_chars=10))
                 if i < len(visible)-1:
                     card.append(f'<line x1="{x+8}" y1="{field_y+11}" x2="{x+card_width-8}" y2="{field_y+11}" stroke="{border}" opacity=".35"/>')
             if not visible:
                 card.append(text(x+12, y+69, "No declared key fields", fill=muted))
-            card.append(text(x+12, y+height-10, f"{len(visible)} displayed / {len(fields)} fields", fill=muted, size=10))
+            card.append(text(x+12, y+height-10, f"{len(visible)} displayed / {len(fields)} fields", fill=muted))
             cards.extend(card)
             y += height + 35
         max_height = max(max_height, y)
@@ -64,8 +66,8 @@ def model_diagram(target, schemas, *, fact_name=None, all_fields=False, dark=Fal
     svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="1010" height="{max(200,max_height)}" style="font-family:system-ui,sans-serif">{"".join(edges+cards)}</svg>'
     # This iframe owns its scroll/zoom controls and never touches the host page.
     return '''<!doctype html><html><head><meta charset="utf-8"><style>
-    *{box-sizing:border-box}body{margin:0;color:FG;font:13px system-ui;background:transparent}
-    .toolbar{display:flex;gap:8px;align-items:center;height:40px}button{border:1px solid BORDER;border-radius:6px;background:BG;color:FG;padding:4px 12px;cursor:pointer}
+    *{box-sizing:border-box}body{margin:0;color:FG;font:SIZEpx system-ui;background:transparent}
+    .toolbar{display:flex;gap:8px;align-items:center;height:40px}button{border:1px solid BORDER;border-radius:6px;background:BG;color:FG;padding:4px 12px;cursor:pointer;font:inherit}
     #viewport{height:440px;overflow:auto;border:1px solid BORDER;border-radius:8px;background:BG}
     .relationship:hover path{stroke:#F59E0B;stroke-width:3}
     </style></head><body><div class="toolbar"><button onclick="zoom(-.15)">−</button><span id="scale">100%</span><button onclick="zoom(.15)">+</button><button onclick="reset()">Reset</button><span>Hover a field or connection for its full name</span></div>
@@ -75,4 +77,4 @@ def model_diagram(target, schemas, *, fact_name=None, all_fields=False, dark=Fal
     svg.setAttribute('viewBox',`0 0 ${width} ${height}`);
     function draw(){svg.setAttribute('width',width*factor);svg.setAttribute('height',height*factor);document.getElementById('scale').textContent=Math.round(factor*100)+'%'}
     function zoom(delta){factor=Math.max(.4,Math.min(2,factor+delta));draw()}function reset(){factor=1;draw()}
-    </script></body></html>'''.replace('BORDER',border).replace('BG',background).replace('FG',foreground).replace('SVG',svg)
+    </script></body></html>'''.replace('BORDER',border).replace('BG',background).replace('FG',foreground).replace('SIZE',str(_SIZE)).replace('SVG',svg)

@@ -1,4 +1,4 @@
-"""The five content tabs, over synthetic saved runs (no model calls)."""
+"""The page's content sections, over synthetic saved runs (no model calls)."""
 
 import json
 import sys
@@ -8,9 +8,7 @@ import duckdb
 import plotly.graph_objects as go
 from streamlit.testing.v1 import AppTest
 
-TABS = ["Run", "1 · Data", "2 · What the agent noticed", "3 · The model",
-        "4 · Why it's built this way", "5 · Analysis", "Inspect"]
-
+from tests.test_run_page import files_sent, page_html
 
 def _saved_run(tmp_path, monkeypatch, plan):
     snapshot = tmp_path / "saved_run"
@@ -22,7 +20,11 @@ def _saved_run(tmp_path, monkeypatch, plan):
     column = {"name": "id", "type": "BIGINT", "nulls": 0, "distinct": 1, "unique": True}
     state = {
         "status": "complete", "run_id": "saved_run", "request": "Count customers", "run_dir": str(snapshot),
-        "events": [], "raw_names": ["customers"], "model_names": ["fct_sales"],
+        "raw_names": ["customers"],
+        # A card has its section once its agent has worked.
+        "events": [{"stage": stage, "kind": "done", "message": "Done", "time": "2026-11-10T10:00:00+00:00"}
+                   for stage in ("loading data", "conceptual modelling", "validation and repair",
+                                 "analysis acceptance", "visualisation generation")], "model_names": ["fct_sales"],
         "profiles": {"customers": {"rows": 1, "columns": [column], "duplicate_rows": 0}},
         "plan": plan, "dbt_explanation": "Built it.",
         "dbt_results": [{"name": "test.a", "status": "pass"}, {"name": "test.b", "status": "pass"}],
@@ -46,20 +48,21 @@ def _plan(**extra):
     }
 
 
-def test_tabs_and_opening_tab(tmp_path, monkeypatch):
+def test_page_has_every_section_and_opens_on_the_charts(tmp_path, monkeypatch):
     app = _saved_run(tmp_path, monkeypatch, _plan())
-    assert not app.exception
-    assert [tab.label for tab in app.tabs] == TABS
-    assert app.session_state["ui_surface"] == "1 · Data"
+    assert not app.exception and not app.tabs
+    html = page_html(app)
+    assert [n for n in "012345" if f'id="panel-{n}"' in html] == list("012345")
+    assert 'data-follow="4"' in html
 
 
-def test_contract_4_run_renders_every_tab(tmp_path, monkeypatch):
+def test_contract_4_run_renders_every_section(tmp_path, monkeypatch):
     app = _saved_run(tmp_path, monkeypatch, _plan())
     assert not app.exception
-    assert any("Ids are unique." in m.value for m in app.markdown)
-    assert any("Are all ids present?" in m.value for m in app.markdown)
-    assert any("2 of 2 data tests passed" in s.value and "first attempt" in s.value for s in app.success)
-    assert len(app.get("plotly_chart")) == 1
+    html = page_html(app)
+    assert "Ids are unique." in html and "Are all ids present?" in html
+    assert "2 of 2 data tests passed</strong> on the first attempt." in html
+    assert "chart-0-0.json" in files_sent(app) and 'data-src="chart-0-0.json"' in html
 
 
 def test_contract_5_summary_reaches_question_line_and_cards(tmp_path, monkeypatch):
@@ -70,10 +73,8 @@ def test_contract_5_summary_reaches_question_line_and_cards(tmp_path, monkeypatc
                "fact_notes": [{"fact": "fct_sales", "headline": "One row per sale line"}]}
     app = _saved_run(tmp_path, monkeypatch, _plan(summary=summary))
     assert not app.exception
-    values = [m.value for m in app.markdown]
-    assert "#### Who is leaving?" in values  # not the request's first line, "Count customers"
-    assert "Two sales files overlap" in values
-    assert "Ids are unique" in values
-    assert ":gray-badge[open] Are ids complete?" in values
-    assert "One row per sale line" in values
-    assert any(e.label == "In the agent's words" for e in app.expander)
+    html = page_html(app)
+    assert "<h2>Who is leaving?</h2>" in html  # not the request's first line, "Count customers"
+    assert "<p>Two sales files overlap</p>" in html and "<p>Ids are unique</p>" in html
+    assert '<span class="badge gray">open</span><div class="md"><p>Are ids complete?</p>' in html
+    assert "One row per sale line" in html and "In the agent's words" in html
