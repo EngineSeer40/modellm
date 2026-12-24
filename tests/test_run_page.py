@@ -92,6 +92,13 @@ def test_running_database_stays_closed_until_the_analyst_has_written(tmp_path, m
     assert not app.exception and opened and "All 1 rows" in page_html(app)
 
 
+def test_the_app_has_no_button_to_start_itself(tmp_path, monkeypatch):
+    app, *_ = _job(tmp_path, monkeypatch, [_event("loading data", "start", "Loading", 0)])
+    app.run(timeout=20)
+    html = page_html(app)
+    assert not app.exception and "<header" in html and "Start the live app" not in html and 'id="start"' not in html
+
+
 def test_no_form_once_a_run_starts(tmp_path, monkeypatch):
     app, path, record, future = _job(tmp_path, monkeypatch, [_event("loading data", "start", "Loading", 0)])
     for finished in (False, True):
