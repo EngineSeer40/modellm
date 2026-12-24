@@ -53,15 +53,26 @@ def test_page_holds_question_agents_and_cards(tmp_path):
 def test_record_text_is_escaped(tmp_path):
     html = (export_record(tmp_path) / "index.html").read_text()
     assert SCRIPT not in html and "&lt;script&gt;alert(1)&lt;/script&gt;" in html
-    assert html.count("<script") == 1  # the page's own script tag
+    assert html.count("<script") == 2  # the page's own script tags: app.js and start.js
     assert "<script" not in str(markdown("**<script>x</script>**"))
 
 
 def test_no_private_strings_in_output(tmp_path):
     out = export_record(tmp_path)
-    for name in ("index.html", "style.css", "app.js"):
+    for name in ("index.html", "style.css", "app.js", "start.js"):
         text = (out / name).read_text()
         assert "/home/" not in text and "run_dir" not in text and OWNER not in text and "someone" not in text
+
+
+def test_the_exported_demo_has_the_button_to_the_live_app_and_the_downloaded_page_does_not(tmp_path):
+    out = export_record(tmp_path)
+    html = (out / "index.html").read_text()
+    assert "Start the live app" in html.split("</header>")[0] and (out / "start.js").is_file()
+    assert 'id="start" hidden' in html  # without scripts there is no button to press
+    run = tmp_path / "run"
+    page = single_file({**record(), "run_dir": str(run)})
+    for absent in ("Start the live app", "start.js", 'id="start"', "/api/start"):
+        assert absent not in page
 
 
 def test_incomplete_run_is_refused_and_nothing_written(tmp_path):
@@ -178,7 +189,7 @@ def test_every_file_the_page_refers_to_is_in_the_output_folder(tmp_path):
     html = (out / "index.html").read_text()
     refs = set(re.findall(r'(?:href|src)="([^"#:]+)"', html)) | set(re.findall(r'data-(?:dark|light)="([^"]+)"', html))
     refs |= set(re.findall(r'url\("([^"]+)"\)', (out / "style.css").read_text()))
-    assert {"style.css", "app.js", "source-sans.woff2"} <= refs
+    assert {"style.css", "app.js", "start.js", "source-sans.woff2"} <= refs
     assert all((out / ref).is_file() for ref in refs)
     assert (out / "source-sans-OFL.txt").is_file() and (out / "preview.png").is_file()
     assert 'content="https://factflow.blaym.io/preview.png"' in html and "map.style" not in (out / "app.js").read_text()
@@ -223,7 +234,7 @@ def test_the_page_arrives_on_plotter_with_its_chart_slots_in_the_html(tmp_path):
     html = (out / "index.html").read_text()
     assert 'id="tab-4" aria-controls="panel-4" aria-selected="true" tabindex="0"' in html
     assert html.count('aria-selected="true"') == 1 and html.count('role="tab"') == 6
-    assert html.count('role="tabpanel"') == 6 and html.count(" hidden>") == 6  # five panels and the error notice
+    assert html.count('role="tabpanel"') == 6 and html.count(" hidden>") == 7  # five panels, the error notice and the start button
     assert 'id="panel-4" aria-labelledby="tab-4" class="panel">' in html and 'data-src="chart-0-0.json"' in html
     assert "scrollIntoView" not in (out / "app.js").read_text() and "Try it live" not in html
 
@@ -261,7 +272,7 @@ def test_hostile_text_in_result_rows_columns_sql_and_model_names_is_escaped(tmp_
         con.execute("CREATE SCHEMA analysis")
         con.execute(f"""CREATE TABLE analysis.result_00 AS SELECT '{SCRIPT}' AS "<b>name</b>{SCRIPT}", 5.5 AS total""")
     html = export(run, tmp_path / "out").read_text()
-    assert SCRIPT not in html and html.count("<script") == 1 and "<b>name</b>" not in html
+    assert SCRIPT not in html and html.count("<script") == 2 and "<b>name</b>" not in html
     assert html.count("&lt;script&gt;") >= 4
 
 

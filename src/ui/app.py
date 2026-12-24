@@ -233,14 +233,17 @@ def _chosen_files() -> dict:
 
 def _absorb_uploads(uploader_key):
     """Move what the uploader holds into the app's list, then start an empty uploader. A file of the same name
-    replaces the earlier one."""
+    replaces the earlier one. The first accepted upload over a chosen demo replaces its files and question."""
     added = st.session_state.get(uploader_key) or []
     if added:
         kept = {f.name: f.getvalue() for f in added if f.name.rsplit(".", 1)[-1].lower() in UPLOAD_TYPES}
         st.session_state["_refused"] = [f.name for f in added if f.name not in kept]
         if kept:
+            if st.session_state.pop("_demo", None):
+                _chosen_files().clear()
+                # Emptied, not deleted: the form refills a missing question from the last run's.
+                st.session_state["run_request"] = ""
             _chosen_files().update(kept)
-            st.session_state.pop("_demo", None)
         st.session_state["_upload_version"] = st.session_state.get("_upload_version", 0) + 1
 
 

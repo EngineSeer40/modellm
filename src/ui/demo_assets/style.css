@@ -85,6 +85,16 @@ th, td { text-align: left; padding: 0.45rem 0.75rem; border-bottom: 1px solid va
 th { font-weight: 600; color: var(--muted); }
 .button { display: inline-block; padding: 0.45rem 1rem; border-radius: 0.5rem; text-decoration: none; border: 1px solid var(--border); }
 .button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+/* The demo's button to the live app sits left of the logo; what it says while the app starts goes on a row of its
+   own, so that it moves neither the button nor the title. Only a header with the button is laid out this way. */
+.head-row:has(> .start) { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 0; }
+.head-row:has(> .start) :is(.brand, h1) { grid-area: 1 / 1; }
+.head-row:has(> .start) .github { grid-area: 1 / 3; }
+.start { display: contents; }
+.start button { grid-area: 1 / 2; cursor: pointer; }
+.start button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
+.start p { grid-area: 3 / 1 / auto / -1; justify-self: end; margin: 0; text-align: right; }
+.start p:not(:empty) { margin-top: 0.75rem; }
 .card-head { display: flex; align-items: baseline; gap: 0.5rem; }
 .card-head .badge { flex: none; margin-right: 0; }
 .card-head .md { min-width: 0; }
@@ -200,6 +210,16 @@ pre.code.log { max-height: 340px; }
   .head-row { flex-wrap: wrap; }
   .brand { display: contents; }
   .brand .pitch { order: 3; width: 100%; }
+}
+/* With the button, title, tagline, button and logo need about 1235px to share a line. */
+@media (max-width: 1250px) {
+  .head-row:has(> .start) .brand { display: contents; }
+  .head-row:has(> .start) .pitch { grid-area: 2 / 1 / auto / -1; margin-top: 1rem; }
+}
+/* Too narrow for the button beside the title and the logo: it goes below the tagline. */
+@media (max-width: 480px) {
+  .start button { grid-area: 3 / 1 / auto / -1; justify-self: start; margin-top: 0.75rem; }
+  .start p { grid-row: 4; justify-self: start; text-align: left; }
 }
 @media (max-width: 1100px) {
   .flowgrid, .teamgrid { grid-template-columns: minmax(0, 1fr); height: auto; }

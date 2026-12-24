@@ -32,7 +32,7 @@ from src.ui.story import (accepted_work, agent_groups, agent_log, analysis_secti
                           log_text, metrics, model_rows, source_files, story_cards, target_model)
 
 ASSETS = Path(__file__).parent / "demo_assets"
-FILES = ("style.css", "app.js", "source-sans-OFL.txt")
+FILES = ("style.css", "app.js", "start.js", "source-sans-OFL.txt")
 BINARY_FILES = ("source-sans.woff2", "preview.png")
 TITLE = "FactFlow: a saved run"
 PITCH = "Multi-agent data modelling and visualisation. Using raw data, observing each step."
@@ -416,7 +416,8 @@ def _export(run: str | Path, output: str | Path) -> tuple[Path, list[str], list[
     if state.get("status") != "complete":
         raise ValueError(f"Only a complete run can be exported as a demo; this run is {state.get('status')!r}")
     context = build_context(state)
-    html = render("index.html.j2", context)
+    # The button to the live app is for the published folder only: not for the app, nor the page it offers to download.
+    html = render("index.html.j2", {**context, "live_start": True})
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     for old in (*output.glob("chart-*.json"), *output.glob("diagram-*.html")):  # an earlier demo's files, nothing else
