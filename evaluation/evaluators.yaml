@@ -1,0 +1,3 @@
+# Point -> evaluators attached to it (modules in evaluators/).
+results:
+  - row_key

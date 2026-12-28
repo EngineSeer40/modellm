@@ -1,0 +1,13 @@
+# Written by people. make_data.py writes the data files and facts.yaml, not this file.
+# Only the data files and the request ever go to the app.
+name: call_centre_two_tables
+files:
+  - teams.csv
+  - calls.csv
+request: "How many calls did each team handle in each month of 2025? Show it as a line chart over time, with one line per team, labelled with the team's name."
+data_level: D1
+request_level: R1
+strains: []
+set: open
+why: The easiest step, one exact question over two cleanly joined tables, so that a failure here cannot be blamed on the data.
+facts: facts.yaml
