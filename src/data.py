@@ -60,6 +60,10 @@ def load_raw(database: Path, paths: list[Path]) -> list[str]:
     return names
 
 
+# A column with no more distinct values than this has all of them listed in its profile.
+VALUE_LIST_LIMIT = 20
+
+
 def profile(database: Path, names: list[str]) -> dict:
     result = {}
     with connect(database, read_only=True) as con:
@@ -72,15 +76,17 @@ def profile(database: Path, names: list[str]) -> dict:
             for field, dtype, *_ in fields:
                 q = '"' + field.replace('"', '""') + '"'
                 nulls, distinct = con.execute(f"SELECT count(*) - count({q}), count(DISTINCT {q}) FROM {table}").fetchone()
-                examples = [str(row[0]) for row in con.execute(f"SELECT DISTINCT {q} FROM {table} WHERE {q} IS NOT NULL LIMIT 5").fetchall()]
+                complete = distinct <= VALUE_LIST_LIMIT
+                sample = "ORDER BY 1" if complete else "LIMIT 5"
+                examples = [str(row[0]) for row in con.execute(f"SELECT DISTINCT {q} FROM {table} WHERE {q} IS NOT NULL {sample}").fetchall()]
                 top_values = []
-                if distinct <= 20:
-                    top_values = [{"value": str(value), "count": n} for value, n in con.execute(f"SELECT {q}, count(*) AS n FROM {table} GROUP BY 1 ORDER BY n DESC LIMIT 5").fetchall()]
+                if complete:
+                    top_values = [{"value": str(value), "count": n} for value, n in con.execute(f"SELECT {q}, count(*) AS n FROM {table} GROUP BY 1 ORDER BY n DESC, 1").fetchall()]
                 bounds = None
                 if any(token in dtype.upper() for token in ("INT", "DECIMAL", "DOUBLE", "FLOAT", "DATE", "TIMESTAMP")):
                     low, high = con.execute(f"SELECT min({q}), max({q}) FROM {table}").fetchone()
                     bounds = {"min": str(low), "max": str(high)}
-                columns.append({"name": field, "type": dtype, "nulls": nulls, "distinct": distinct, "unique": distinct == count and nulls == 0, "unique_non_null": distinct > 0 and distinct == count - nulls, "examples": examples, "top_values": top_values, "bounds": bounds})
+                columns.append({"name": field, "type": dtype, "nulls": nulls, "distinct": distinct, "unique": distinct == count and nulls == 0, "unique_non_null": distinct > 0 and distinct == count - nulls, "examples": examples, "examples_complete": complete, "top_values": top_values, "bounds": bounds})
             distinct_rows = con.execute(f"SELECT count(*) FROM (SELECT DISTINCT * FROM {table})").fetchone()[0]
             result[name] = {"rows": count, "columns": columns, "duplicate_rows": count - distinct_rows}
     return result

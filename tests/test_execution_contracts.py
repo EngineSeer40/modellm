@@ -439,6 +439,37 @@ def test_a_key_with_blanks_is_unique_only_among_its_values(tmp_path: Path):
                      'note': (False, False), 'empty_id': (True, False)}
 
 
+def test_a_column_with_few_values_lists_all_of_them_and_says_so(tmp_path: Path):
+    profiles, _ = source_tables(
+        tmp_path,
+        kilns="SELECT 'K' || (6 - i % 6) AS six, 'g' || (i % 20 + 10) AS twenty, 'h' || (i % 21) AS twenty_one "
+              "FROM range(84) t(i)",
+    )
+    columns = {c['name']: c for c in profiles['kilns']['columns']}
+    six = ['K1', 'K2', 'K3', 'K4', 'K5', 'K6']
+    assert columns['six']['examples'] == six
+    assert columns['six']['top_values'] == [{'value': value, 'count': 14} for value in six]
+    assert columns['twenty']['examples'] == [f'g{n}' for n in range(10, 30)]
+    assert len(columns['twenty']['top_values']) == 20
+    assert columns['six']['examples_complete'] and columns['twenty']['examples_complete']
+    assert len(columns['twenty_one']['examples']) == 5
+    assert columns['twenty_one']['examples_complete'] is False and columns['twenty_one']['top_values'] == []
+
+
+def test_blank_values_are_counted_but_are_never_examples(tmp_path: Path):
+    profiles, _ = source_tables(
+        tmp_path,
+        glazes="SELECT * FROM (VALUES ('matte', NULL::VARCHAR), (NULL, NULL), ('gloss', NULL), "
+               "(NULL, NULL), ('matte', NULL), (NULL, NULL)) t(finish, remark)",
+    )
+    finish, remark = profiles['glazes']['columns']
+    assert (finish['examples'], finish['examples_complete']) == (['gloss', 'matte'], True)
+    assert finish['top_values'] == [{'value': 'None', 'count': 3}, {'value': 'matte', 'count': 2},
+                                    {'value': 'gloss', 'count': 1}]
+    assert (remark['examples'], remark['examples_complete']) == ([], True)
+    assert remark['top_values'] == [{'value': 'None', 'count': 6}]
+
+
 def test_a_join_with_no_matching_rows_is_not_offered(tmp_path: Path):
     _, links = source_tables(
         tmp_path,
