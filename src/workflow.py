@@ -19,6 +19,7 @@ from .analysis import (
 )
 from .visualisation import validate_plot_candidate, representation_selections
 from .modelling_validation import plan_issues, validate_built_models
+from .points import CHARTS, INTAKE, MODELS, PAGE, PLAN, RESULTS, PointFunction
 from .core.contracts import (
     CONTRACT_VERSION, AcceptedAnalysisResult, AnalyticalPlan, AnalysisSpec, ConceptualPlan, DimensionalPlan,
 )
@@ -43,8 +44,13 @@ MAX_ANALYSIS_REPAIRS = 2
 MAX_FINDING_REPAIRS = 1
 
 def run(paths: list[Path], request: str, root: Path, *, on_event: Callable | None = None,
-        workspace: RunWorkspace | None = None, settings: ReleaseSettings | None = None) -> RunState:
-    """Run the explicit stages inside one workspace, settings snapshot and budget."""
+        workspace: RunWorkspace | None = None, settings: ReleaseSettings | None = None,
+        on_point: PointFunction | None = None) -> RunState:
+    """Run the explicit stages inside one workspace, settings snapshot and budget.
+
+    What ``on_point(name, value)`` returns at each point goes on in place of the value; the record of a stage's
+    own output isn't rewritten, except the request and the chart list, which later stages read from the record.
+    """
     settings = settings or current_settings()
     settings = replace(settings, runs_root=str((workspace.root if workspace else root).resolve()))
     settings.validate()
@@ -58,7 +64,7 @@ def run(paths: list[Path], request: str, root: Path, *, on_event: Callable | Non
         else:
             paths = workspace.persist(uploads, settings)
         with use_settings(settings), use_budget(settings), workflow_span(workspace.run_id, request) as span:
-            result = _run(paths, request, workspace, on_event=on_event)
+            result = _run(paths, request, workspace, on_event=on_event, on_point=on_point)
             if result["status"] == "failed":
                 span.set_status(Status(StatusCode.ERROR, result.get("error", "Workflow failed")))
             finish_workflow_trace(span, result)
@@ -67,7 +73,9 @@ def run(paths: list[Path], request: str, root: Path, *, on_event: Callable | Non
         workspace.remove_inputs()
 
 
-def _run(paths: list[Path], request: str, workspace: RunWorkspace, *, on_event: Callable | None = None) -> RunState:
+def _run(paths: list[Path], request: str, workspace: RunWorkspace, *, on_event: Callable | None = None,
+         on_point: PointFunction | None = None) -> RunState:
+    on_point = on_point or (lambda name, value: value)
     # Snapshot once so every stage and repair in an A/B run uses the same controls.
     cost_experiments = configured_cost_experiments()
     settings = current_settings()
@@ -94,15 +102,19 @@ def _run(paths: list[Path], request: str, workspace: RunWorkspace, *, on_event: 
 
     try:
         names, profiles, links = _prepare_sources(record, paths)
-        plan = _build_conceptual_model(record, request, names, profiles, links, cost_experiments)
-        model_names = _build_models(record, names, plan, profiles, links, cost_experiments)
-        analysis, accepted_results = _accept_analysis(record, request, plan, model_names, cost_experiments)
+        request, names, profiles, links = on_point(INTAKE, (request, names, profiles, links))
+        state["request"] = request  # The Plotter reads the request from the record.
+        plan = on_point(PLAN, _build_conceptual_model(record, request, names, profiles, links, cost_experiments))
+        model_names = on_point(MODELS, _build_models(record, names, plan, profiles, links, cost_experiments))
+        analysis, accepted_results = on_point(
+            RESULTS, _accept_analysis(record, request, plan, model_names, cost_experiments))
         # Finding is disabled pending removal; keep its implementation and saved-run fields.
         state["findings"] = []
         state["finding_attempts"] = []
         state["evidence"] = []
         # _generate_findings(record, accepted_results, cost_experiments)
         _render_visualisations(record, accepted_results, cost_experiments)
+        state["charts"] = on_point(CHARTS, state["charts"])
         state["quality_warnings"] = (
             [
                 f"{r['orphan_rows']} orphan rows: {r['from']} → {r['to']}"
@@ -126,7 +138,7 @@ def _run(paths: list[Path], request: str, workspace: RunWorkspace, *, on_event: 
     state["usage"] = summarize_usage(events)
     record.save()
     _track(record)
-    return state
+    return on_point(PAGE, state)
 
 
 def completion_message(state: RunState) -> str:
