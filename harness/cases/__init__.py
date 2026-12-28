@@ -21,8 +21,13 @@ def prepare_case(root, case_id, fixture_id, variant=None):
     record = read(fixture_dir(root, fixture_id) / "historical.json")
     plots = []
     for entry in case.get("replay_plots", []):
-        plots.append({"result_index": entry["result_index"], "plot": pointer(record, entry["pointer"]),
-                      "expected": entry.get("mechanical_expectation")})
+        item = {"result_index": entry["result_index"], "plot": pointer(record, entry["pointer"]),
+                "expected": entry.get("mechanical_expectation")}
+        # The attempt holding the plan records its filter; contract 7 plans carried their own.
+        attempt = pointer(record, entry["pointer"].rsplit("/", 1)[0])
+        if "presentation_selection" in attempt:
+            item["presentation_selection"] = attempt["presentation_selection"]
+        plots.append(item)
     indexes = case.get("result_indexes") or [p.source_index for p in fixture.plotting]
     evaluation = CaseEvaluation(case_id=case_id, kind=case["evaluation_kind"],
         expectation=case["expectation"], expected_acceptance=case.get("expected_acceptance"),

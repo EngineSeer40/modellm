@@ -117,7 +117,7 @@ def _run(paths: list[Path], request: str, workspace: RunWorkspace, *, on_event: 
             + analysis.warnings
             + [warning for finding in state["findings"] for warning in finding["caveats"]]
         )
-        record.complete("Validated dashboard is ready")
+        record.complete(completion_message(state))
     except Exception as exc:
         record.fail(f"{type(exc).__name__}: {exc}")
     budget = current_budget()
@@ -127,6 +127,19 @@ def _run(paths: list[Path], request: str, workspace: RunWorkspace, *, on_event: 
     record.save()
     _track(record)
     return state
+
+
+def completion_message(state: RunState) -> str:
+    """Every view of every accepted result is a planned chart; each one not drawn is recorded as skipped."""
+    missing = sum(item["status"] == "skipped" for item in state["plot_attempts"])
+    planned = len(state["charts"]) + missing
+    if not missing:
+        return "Validated dashboard is ready"
+    if missing < planned:
+        return f"Dashboard is ready, but {missing} of {planned} charts {'is' if missing == 1 else 'are'} missing"
+    if planned == 1:
+        return "Dashboard is ready, but its only chart is missing"
+    return f"Dashboard is ready, but all {planned} charts are missing"
 
 
 def _save_dbt_attempt(record: RunRecord, number: int, implementation: DimensionalPlan) -> None:
@@ -407,7 +420,11 @@ def _accept_analysis(record: RunRecord, request: str, plan: ConceptualPlan,
                 {"titles": [spec.title for spec in proposed.analyses]},
             )
             try:
-                check_limit(len(proposed.analyses), settings.max_analyses, "Analysis count")
+                sent, limit = len(proposed.analyses), settings.max_analyses
+                if limit is not None and sent > limit:
+                    raise AnalysisAcceptanceError(
+                        -1, "analysis count", ValueError(f"{sent} analyses were returned; the limit is {limit}")
+                    )
                 accepted_results = accept_analyses(
                     database, model_names, proposed, max_charts=settings.max_charts
                 )
@@ -559,6 +576,8 @@ def _render_visualisations(record: RunRecord, accepted_results: AcceptedResults,
     state["plot_specs"] = []
     state["plot_attempts"] = []
     state["charts"] = []
+    budget_error = ""
+    unstarted = []
     for index, (spec, accepted_result) in enumerate(accepted_results):
         if accepted_result.row_count == 0:
             check_limit(len(state["charts"]) + 1, settings.max_charts, "Chart count")
@@ -580,8 +599,15 @@ def _render_visualisations(record: RunRecord, accepted_results: AcceptedResults,
             continue
         frame = load_result_frame(database, accepted_result)
         for variant_index, (label, selection) in enumerate(representation_selections(database, spec, accepted_result)):
+            title = spec.title if label is None else f"{spec.title} — {label}"
+            skipped = {"title": title, "status": "skipped", "result_index": index,
+                       "concept_id": spec.concept_id, "relation": accepted_result.relation,
+                       "plot": None, "presentation_selection": [f.model_dump() for f in selection]}
+            if budget_error:
+                state["plot_attempts"].append({**skipped, "error": budget_error})
+                unstarted.append(title)
+                continue
             with stage_span(record.workspace.run_id, "visualisation generation", result_index=index) as trace_attributes:
-                title = spec.title if label is None else f"{spec.title} — {label}"
                 check_limit(len(state["charts"]) + 1, settings.max_charts, "Chart count")
                 plot = None
                 try:
@@ -592,10 +618,7 @@ def _render_visualisations(record: RunRecord, accepted_results: AcceptedResults,
                     fig = validate_plot_candidate(frame, plot, accepted_result, selection, title)
                 except Exception as exc:
                     state["plot_attempts"].append(
-                        {"title": title, "status": "skipped", "result_index": index,
-                         "concept_id": spec.concept_id, "relation": accepted_result.relation,
-                         "plot": plot.model_dump() if plot is not None else None,
-                         "presentation_selection": [f.model_dump() for f in selection],
+                        {**skipped, "plot": plot.model_dump() if plot is not None else None,
                          "error": f"{type(exc).__name__}: {exc}"}
                     )
                     emit("visualisation generation", "failure", f"Chart skipped for {title}: {type(exc).__name__}: {exc}",
@@ -603,18 +626,23 @@ def _render_visualisations(record: RunRecord, accepted_results: AcceptedResults,
                           "presentation_selection": [f.model_dump() for f in selection],
                           "plot": plot.model_dump() if plot is not None else None})
                     if isinstance(exc, RunBudgetExceededError):
-                        emit("visualisation generation", "done", f"Rendered {len(state['charts'])} figures")
-                        return
+                        # No further model calls; later empty results need none and are still drawn.
+                        budget_error = f"{type(exc).__name__}: {exc}"
                     continue
                 filename = f"chart_{index}_{variant_index}.json"
                 fig.write_json(run_dir / filename)
                 state["charts"].append({"result_index": index, "concept_id": spec.concept_id,
                                         "title": title, "file": filename})
                 state["plot_attempts"].append(
-                    {"title": title, "status": "accepted", "plot": plot.model_dump()}
+                    {"title": title, "status": "accepted", "plot": plot.model_dump(),
+                     "presentation_selection": [f.model_dump() for f in selection]}
                 )
                 state["plot_specs"].append(plot.model_dump())
                 emit("visualisation generation", "contract_check", f"Rendered {title} from {accepted_result.relation}",
                      {"function": plot.function, "columns": plot.columns, "options": plot.options,
-                      "filters": [f.model_dump() for f in plot.filters]})
+                      "filters": [f.model_dump() for f in selection]})
+    if unstarted:
+        emit("visualisation generation", "failure",
+             f"Skipped {len(unstarted)} remaining chart{'' if len(unstarted) == 1 else 's'}: {budget_error}",
+             {"titles": unstarted})
     emit("visualisation generation", "done", f"Rendered {len(state['charts'])} figures")

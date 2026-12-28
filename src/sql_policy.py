@@ -116,11 +116,6 @@ def validate_variant_sql(sql: str) -> str:
 
 
 
-def normalized_sql(sql: str) -> str:
-    return sqlglot.parse_one(sql, read="duckdb").sql(dialect="duckdb")
-
-
-
 _JINJA = Environment()
 
 

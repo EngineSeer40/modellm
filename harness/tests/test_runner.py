@@ -4,8 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from harness.fixtures import create_scenario, load_fixture, verify_fixture
-from harness.io import digest, file_hash, read
+from harness.fixtures import create_scenario, import_bundle, import_run, load_fixture, upgrade_fixture, verify_fixture
+from harness.io import digest, file_hash, read, seal, unseal, write
+from harness.replay import script_from_exchange
 from harness.runner import ScopeStop, execute_trial, load_plan, prepare_trial, run_worker, validate_plan
 
 
@@ -70,6 +71,47 @@ def test_tampered_inputs_and_prepared_code_are_rejected(fresh):
     code.write_text(code.read_text() + "\n# changed after prepare\n")
     with pytest.raises(ValueError, match="Prepared source changed"):
         validate_plan(prepared["plan"])
+
+
+def test_stored_contract_7_fixture_is_converted_in_memory_and_runs(fresh):
+    stored = fresh["root"] / "fixtures" / fresh["id"] / "fixture.json"
+    scenario = fresh["root"] / "scenarios" / f'{fresh["id"]}.json'
+    data, _ = unseal(stored)
+    def as_contract_7(plan):
+        plan["facts"][0]["source_datasets"] = ["uploaded"]
+        plan["facts"][0]["output_fields"][0]["definition"]["inputs"][0]["kind"] = "source"
+    as_contract_7(data["plan"])
+    scenario_data, _ = unseal(scenario)
+    scenario_data["fixture_hash"] = seal(stored, data, exclusive=False)
+    seal(scenario, scenario_data, exclusive=False)
+    before = file_hash(stored)
+    prepared = prepare_trial(fresh["root"], fresh["id"], script=fresh["script"])
+    result = execute_trial(prepared["plan"])
+    assert result.execution == "finished", result.failure
+    assert file_hash(stored) == before
+    # The other two places that read stored plans: a prepared trial and an import.
+    trial_data, _ = unseal(prepared["plan"])
+    as_contract_7(trial_data["fixture"]["plan"])
+    seal(prepared["plan"], trial_data, exclusive=False)
+    load_plan(prepared["plan"])
+    bundle = fresh["database"].parent / "bundle.json"
+    recorded = read(bundle)
+    as_contract_7(recorded["plan"])
+    write(bundle, recorded)
+    import_bundle(fresh["root"], bundle, "recorded-contract-7")
+    # Recorded queries: a saved run's analysis, a stored plot spec and a replayed submission.
+    analysis = copy.deepcopy(fresh["proposal"])
+    analysis["analyses"][0]["query"]["kind"] = "direct"
+    run = fresh["database"].parent / "result.json"
+    write(run, {"plan": recorded["plan"], "request": recorded["request"], "analysis": analysis,
+                "release_settings": recorded["settings"], "cost_experiments": []})
+    (run.parent / "modellm.duckdb").write_bytes(fresh["database"].read_bytes())
+    import_run(fresh["root"], run, "saved-contract-7")
+    stored_spec = {"spec": analysis["analyses"][0]}
+    assert "kind" not in upgrade_fixture({"plan": {}, "plotting": [stored_spec]})["plotting"][0]["spec"]["query"]
+    message = {"role": "assistant", "content": [{"toolUse": {"name": "AnalyticalPlan", "input": analysis}}]}
+    submitted = script_from_exchange([message], {"AnalyticalPlan"})[0]["tools"][0]["input"]
+    assert submitted == fresh["proposal"]
 
 
 def test_derived_request_creates_explicit_scenario(fresh):

@@ -80,7 +80,7 @@ def profile(database: Path, names: list[str]) -> dict:
                 if any(token in dtype.upper() for token in ("INT", "DECIMAL", "DOUBLE", "FLOAT", "DATE", "TIMESTAMP")):
                     low, high = con.execute(f"SELECT min({q}), max({q}) FROM {table}").fetchone()
                     bounds = {"min": str(low), "max": str(high)}
-                columns.append({"name": field, "type": dtype, "nulls": nulls, "distinct": distinct, "unique": distinct == count and nulls == 0, "examples": examples, "top_values": top_values, "bounds": bounds})
+                columns.append({"name": field, "type": dtype, "nulls": nulls, "distinct": distinct, "unique": distinct == count and nulls == 0, "unique_non_null": distinct > 0 and distinct == count - nulls, "examples": examples, "top_values": top_values, "bounds": bounds})
             distinct_rows = con.execute(f"SELECT count(*) FROM (SELECT DISTINCT * FROM {table})").fetchone()[0]
             result[name] = {"rows": count, "columns": columns, "duplicate_rows": count - distinct_rows}
     return result
@@ -92,7 +92,8 @@ def relationships(database: Path, profiles: dict) -> list[dict]:
         for child, cp in profiles.items():
             for column in cp["columns"]:
                 key = column["name"]
-                if not key.endswith("_id"):
+                # A column with no values matches nothing, and joining on it can fail to cast.
+                if not key.endswith("_id") or not column["distinct"]:
                     continue
                 for parent, pp in profiles.items():
                     if child == parent or key not in [c["name"] for c in pp["columns"]]:
@@ -100,7 +101,9 @@ def relationships(database: Path, profiles: dict) -> list[dict]:
                     parent_col = next(c for c in pp["columns"] if c["name"] == key)
                     if not parent_col["unique"]:
                         continue
-                    orphan = con.execute(f'SELECT count(*) FROM raw."{child}" c LEFT JOIN raw."{parent}" p ON c."{key}" = p."{key}" WHERE c."{key}" IS NOT NULL AND p."{key}" IS NULL').fetchone()[0]
+                    matched, orphan = con.execute(f'SELECT count(p."{key}"), count(*) FILTER (WHERE c."{key}" IS NOT NULL AND p."{key}" IS NULL) FROM raw."{child}" c LEFT JOIN raw."{parent}" p ON c."{key}" = p."{key}"').fetchone()
+                    if not matched:
+                        continue
                     found.append({"from": f"{child}.{key}", "to": f"{parent}.{key}", "cardinality": "many-to-one" if not column["unique"] else "one-to-one", "orphan_rows": orphan, "evidence": "matching name and unique referenced key"})
     return found
 

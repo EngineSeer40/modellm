@@ -1,13 +1,14 @@
 """Run-scoped declarations. Explanations communicate intent; references are checked."""
 
 import re
+from copy import deepcopy
 from string import Formatter
 from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-CONTRACT_VERSION = 7
+CONTRACT_VERSION = 8
 
 
 class Contract(BaseModel):
@@ -27,14 +28,13 @@ class ValidationIssue(Contract):
 
 
 class FieldRef(Contract):
-    kind: Literal["source", "model"]
     dataset: str | None = Field(
         default=None,
-        description="For source: exact dataset from this run's profile; otherwise null",
+        description="An uploaded file: exact dataset from this run's profile. Null when model is given",
     )
     model: str | None = Field(
         default=None,
-        description="For model: a model declared in this plan; otherwise null",
+        description="A model declared in this plan. Null when dataset is given",
     )
     column: str = Field(
         min_length=1, description="Exact column name, including spaces and punctuation"
@@ -42,13 +42,9 @@ class FieldRef(Contract):
 
     @model_validator(mode="after")
     def reference_target(self):
-        if self.kind == "source" and (not self.dataset or self.model is not None):
+        if "" in (self.dataset, self.model) or (self.dataset is None) == (self.model is None):
             raise ValueError(
-                "A source reference needs dataset and column, with model null"
-            )
-        if self.kind == "model" and (not self.model or self.dataset is not None):
-            raise ValueError(
-                "A model reference needs model and column, with dataset null"
+                "A reference needs a column and exactly one of dataset or model: give exactly one, and leave the other null"
             )
         return self
 
@@ -154,7 +150,9 @@ class DimensionPlan(Contract):
     name: str = Field(pattern=r"^dim_[a-z][a-z0-9_]*$")
     business_entity: str
     grain: str
-    source_datasets: list[str]
+    source_datasets: list[str] = Field(
+        description="The uploaded files whose rows or values build this dimension, by their exact names in the supplied profiles, including one used only to set a range such as a calendar's dates; never a planned dim_ or fact_ table."
+    )
     natural_key_fields: list[str] = Field(
         description="Declared identity outputs, or an empty list"
     )
@@ -176,7 +174,6 @@ class FactPlan(Contract):
         min_length=1,
         description="Source-supported process or state and why its grain exists independently of rules introduced by the current request. Review context, not proof of reusability.",
     )
-    source_datasets: list[str]
     dimension_links: list[FactDimensionLink] = Field(
         description="Declared links, or an empty list for a fact without dimensions"
     )
@@ -229,6 +226,66 @@ class ConceptualPlan(Contract):
         default=None,
         description="Plain-English restatement for a non-specialist reader; not a modelling decision",
     )
+
+
+def upgrade_record(record: dict) -> dict:
+    """Return a recorded object in today's shape, for code that reads older records.
+
+    Takes plain data and leaves it unchanged; a record already in today's shape
+    comes back equal. Never apply it to an agent's output: agents' formats are strict.
+    """
+    record = deepcopy(record)
+    for fact in record.get("facts", []):
+        fact.pop("source_datasets", None)  # Removed in contract 8.
+    _drop_recorded_kinds(record)
+    _move_recorded_filters(record)
+    return record
+
+
+def _drop_recorded_kinds(value) -> None:
+    """Remove contract 7's kind from references and queries, wherever they sit.
+
+    A kind that contradicts its names stays, so that validation rejects the record.
+    Field definitions also have a kind, with other values and keys; it is kept.
+    """
+    if isinstance(value, dict):
+        kind, keys = value.get("kind"), set(value)
+        if kind in ("source", "model") and "column" in keys and keys <= {"kind", "dataset", "model", "column"}:
+            named, other = ("dataset", "model") if kind == "source" else ("model", "dataset")
+            if value.get(named) and value.get(other) is None:
+                del value["kind"]
+        elif kind in ("direct", "qualified") and "sql" in keys and keys <= {"kind", "sql", "qualification_id"}:
+            qualification = value.get("qualification_id")
+            if (qualification is None) if kind == "direct" else bool(qualification):
+                del value["kind"]
+    if isinstance(value, (dict, list)):
+        for item in value.values() if isinstance(value, dict) else value:
+            _drop_recorded_kinds(item)
+
+
+def _move_recorded_filters(value) -> None:
+    """Remove contract 7's filters from recorded plotting plans, wherever they sit.
+
+    A recorded attempt keeps the filter as its presentation_selection. Events
+    reporting a rendered chart have a plan's shape and are left as they are.
+    """
+    if isinstance(value, dict):
+        plot = value.get("plot")
+        if _is_recorded_plot(plot):
+            value.setdefault("presentation_selection", plot.pop("filters"))
+        elif _is_recorded_plot(value):
+            del value["filters"]
+        for key, item in value.items():
+            if not (key == "detail" and value.get("kind") == "contract_check"):
+                _move_recorded_filters(item)
+    elif isinstance(value, list):
+        for item in value:
+            _move_recorded_filters(item)
+
+
+def _is_recorded_plot(value) -> bool:
+    return (isinstance(value, dict) and {"function", "columns", "filters"} <= set(value)
+            <= {"function", "columns", "filters", "options"} and isinstance(value["filters"], list))
 
 
 # ----------------------
@@ -295,31 +352,31 @@ class AnalysisMeasure(Contract):
 class SharedQualification(Contract):
     qualification_id: str = Field(
         min_length=1,
-        description="Run-local qualification ID referenced by qualified queries",
+        description="Run-local ID that a query names as its qualification_id to read this population",
     )
-    sql: str = Field(min_length=1, description="SELECT over validated main models; may join them and must project every field required by its qualified views, including segmentation dimensions")
+    sql: str = Field(min_length=1, description="SELECT over validated main models; may join them and must project every field required by the queries that read it, including segmentation dimensions")
     row_key: list[str] | None = Field(default=None, description="Returned columns whose values together identify one row, read from the SQL as written. Empty list if no combination does.")
     grain: str = Field(description="What one row of the base qualifying population represents. Must agree with row_key.")
     population_definition: str = Field(description="Base population interpretation; a view may select a subset and declares its own output population")
 
 
 class QueryDefinition(Contract):
-    kind: Literal["direct", "qualified"]
     sql: str = Field(
         min_length=1,
-        description="direct: SELECT over validated main models; qualified: SELECT over __modellm_population only, with no joins to main models. Enrich required fields inside SharedQualification.sql.",
+        description="Without a qualification_id: a SELECT over validated main models. With a qualification_id: a SELECT over __modellm_population only, with no joins to main models. Enrich required fields inside SharedQualification.sql.",
     )
     qualification_id: str | None = Field(
         default=None,
-        description="Required for qualified: ID of a SharedQualification in this proposal; direct: null",
+        min_length=1,
+        description="ID of a SharedQualification in this proposal, when the query reads that shared population; null when it reads the built main models",
     )
 
     @model_validator(mode="after")
-    def qualification_choice(self):
-        if self.kind == "qualified" and not self.qualification_id:
-            raise ValueError("qualified needs a qualification_id")
-        if self.kind == "direct" and self.qualification_id is not None:
-            raise ValueError("direct has no qualification_id")
+    def population_is_named(self):
+        if self.qualification_id is None and "__modellm_population" in self.sql.lower():
+            raise ValueError(
+                "A query that reads __modellm_population needs the qualification_id of the SharedQualification that defines it"
+            )
         return self
 
 
@@ -355,7 +412,7 @@ class AnalysisSpec(Contract):
 class AnalyticalPlan(Contract):
     analyses: list[AnalysisSpec] = Field(min_length=1)
     qualifications: list[SharedQualification] = Field(
-        description="Shared populations used by qualified queries; otherwise an empty list"
+        description="Shared populations that queries name by qualification_id; otherwise an empty list"
     )
     warnings: list[str] = Field(
         description="User-facing analytical assumptions and remaining limitations; not instructions to Plotting. Empty list if none"
@@ -554,10 +611,7 @@ def validate_plot_template(options: dict) -> None:
 class PlottingPlan(Contract):
     function: str = Field(description="One Plotly function listed in available_plots whose operation and required data shape fit the accepted result")
     columns: dict[str, Any] = Field(
-        description="Column arguments for the chosen Plotly function, mapped to exact accepted field names or supported lists of names. Native heatmap/contour use x/y/z fields for already-calculated grid cells. No data arrays or presentation settings."
-    )
-    filters: list[ResultFilter] = Field(
-        description="Exactly the supplied presentation_selection, with no additional population filters; empty list when none is supplied"
+        description="Column arguments for the chosen Plotly function, mapped to exact accepted field names or supported lists of names. hover_data takes a list of field names, not an object. Native heatmap/contour use x/y/z fields for already-calculated grid cells. No data arrays or presentation settings."
     )
     options: dict[str, Any] = Field(
         description="Scalar presentation options listed for the chosen function in available_plot_arguments; template must be a registered name from renderer_templates. Never field references or data arrays. Empty object if none."

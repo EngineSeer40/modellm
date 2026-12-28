@@ -20,11 +20,11 @@ def demonstrate(root):
     with duckdb.connect(str(folder / "source.duckdb")) as con:
         con.execute("CREATE TABLE fact_signal AS SELECT * FROM (VALUES (1,10.0),(2,NULL),(3,30.0)) t(offset_value,strength)")
     fields = [{"name": f, "description": f"Synthetic {f}; physical unit unspecified",
-               "definition": {"kind": "copy", "inputs": [{"kind": "source", "dataset": "observations", "column": f}]}}
+               "definition": {"kind": "copy", "inputs": [{"dataset": "observations", "column": f}]}}
               for f in ("offset_value", "strength")]
     plan = {"business_processes": [{"name": "observations", "description": "Synthetic observations"}],
         "dimensions": [], "facts": [{"name": "fact_signal", "business_process": "observations", "fact_type": "transaction",
-            "grain": "one row per offset", "modelling_rationale": "Synthetic observations", "source_datasets": ["observations"],
+            "grain": "one row per offset", "modelling_rationale": "Synthetic observations",
             "dimension_links": [], "output_fields": fields, "grain_key_fields": ["offset_value"]}],
         "assumptions": [], "unresolved_questions": ["Physical measurement units are not supplied"]}
     settings = ReleaseSettings(run_seconds=60, max_model_calls=10, max_cost_usd=1.0, max_output_tokens=2048,
@@ -38,13 +38,13 @@ def demonstrate(root):
     for scenario in (problem, control):
         create_scenario(root, name, scenario, "Show recorded strength by offset", "Synthetic loop/control demonstration", checks)
     proposal = {"analyses": [{"title": "Synthetic observations", "question": "How does strength vary with offset?",
-        "query": {"kind": "direct", "sql": "SELECT * FROM fact_signal"}, "concept_id": "signal",
+        "query": {"sql": "SELECT * FROM fact_signal"}, "concept_id": "signal",
         "population_definition": "All synthetic observations", "observation_rule": None,
         "rationale": "Inspect the synthetic measurements", "grain": "one row per offset",
         "dimensions": [{"field": "offset_value", "semantic_type": "ordinal", "description": "Synthetic position"}],
         "measures": [{"field": "strength", "semantic_type": "numeric", "description": "Synthetic measurement; unit unknown", "additivity": "non_additive"}],
         "visualisation_goal": "Show the strength measure by offset"}], "qualifications": [], "warnings": ["Units unspecified"]}
-    wrong = {"function": "scatter", "columns": {"x": "offset_value", "y": "offset_value"}, "filters": [], "options": {}}
+    wrong = {"function": "scatter", "columns": {"x": "offset_value", "y": "offset_value"}, "options": {}}
     good = {**wrong, "columns": {**wrong["columns"], "color": "strength"}}
     def script(problem_case=False, reject_all=False):
         outputs = [wrong, good] if problem_case else [good]

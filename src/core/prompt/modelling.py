@@ -50,30 +50,3 @@ Return the full corrected project.
 
 
 """
-
-DIMENSIONAL_MODEL_2 = """
-Implement the accepted ConceptualPlan as a small dbt-duckdb project. Return
-model SQL files and schema.yml. Every output is defined once in output_fields;
-measure metadata lives on that output. Emit the exact declared output names.
-
-Preserve each model's declared grain. Resolve source/planned field references
-and implement the transformation intent with DuckDB SQL. Use source() for raw
-datasets and ref() for model dependencies. Implement each declared match path
-and key pair, including differing paths for contributing sources and the stated
-unmatched-row policy. Quote exact column names where necessary.
-
-Never replace a source-dependent measure with a convenient constant. Constants
-and independent generation are explicitly declared. Preserve source detail for
-Analysis; request-specific calculations and chart requirements must not change
-the reusable model. Explain implementation assumptions.
-
-Include uniqueness, not-null and relationship tests only where justified by
-grain, identity and unmatched policy. Passing tests does not prove business
-meaning. When repairing, inspect the previous implementation and latest failure,
-retain valid logic, and return the full corrected project.
-
-Return only planned dim_*.sql/fact_*.sql and schema.yml, flat under models/.
-No helper models, packages, macros, Python models, external files or commands.
-The application owns sources.yml; do not redefine sources or include a sources:
-section in schema.yml. All SQL must be DuckDB compatible.
-"""

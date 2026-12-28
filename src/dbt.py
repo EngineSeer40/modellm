@@ -79,10 +79,10 @@ def run_dbt(project: Path, command: str) -> dict:
     if command not in {"compile", "build", "test"}:
         raise ValueError("Unsupported dbt command")
     project = project.resolve()
-    environment_dbt = Path(sys.executable).parent / "dbt"
-    executable = str(environment_dbt) if environment_dbt.exists() else "dbt"
     args = [
-        executable,
+        sys.executable,
+        "-I",
+        str(Path(__file__).with_name("dbt_launcher.py")),
         command,
         "--project-dir",
         str(project),

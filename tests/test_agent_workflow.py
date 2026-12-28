@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 from src import agents
+from src.config import ReleaseSettings
 from src.core.contracts import AnalysisDimension, AnalysisMeasure, AnalyticalPlan, AnalysisSpec, ConceptualPlan, BusinessProcessPlan, DbtFile, DimensionalPlan, DimensionPlan, FactDimensionLink, FactPlan, PlottingPlan, SourceMatchPath, ModelOutput, FieldDefinition, FieldRef, MatchStep, MatchPair, OutputKeyPair, QueryDefinition
 from src.workflow import run
 import src.workflow as workflow_module
@@ -14,9 +15,9 @@ def workflow_case(tmp_path: Path, monkeypatch):
     events = tmp_path / 'events.csv'
     accounts.write_text('account_id,account_name\n1,North\n2,South\n')
     events.write_text('event_id,account_id,event_date,amount\n10,1,2026-01-01,12\n11,1,2026-01-02,8\n12,2,2026-01-02,5\n')
-    plan = ConceptualPlan(assumptions=[], unresolved_questions=[], business_processes=[BusinessProcessPlan(name='event_recording', description='Record each event')], dimensions=[DimensionPlan(name='dim_account', business_entity='Account', grain='one row per account', source_datasets=['accounts'], natural_key_fields=['account_key'], surrogate_key='account_key', output_fields=[ModelOutput(name='account_key', description='Account ID', definition=FieldDefinition(kind='copy', inputs=[FieldRef(kind='source', dataset='accounts', column='account_id')])), ModelOutput(name='account_name', description='Account name', definition=FieldDefinition(kind='copy', inputs=[FieldRef(kind='source', dataset='accounts', column='account_name')]))], grain_key_fields=['account_key'])], facts=[FactPlan(name='fact_events', business_process='event_recording', fact_type='transaction', grain='one row per event', source_datasets=['events'], dimension_links=[FactDimensionLink(dimension_model='dim_account', source_paths=[SourceMatchPath(source_dataset='events', steps=[MatchStep(pairs=[MatchPair(left=FieldRef(kind='source', column='account_id', dataset='events'), right=FieldRef(kind='model', column='account_key', model='dim_account'))])])], unmatched_policy='exclude', key_pairs=[OutputKeyPair(fact_field='account_key', dimension_field='account_key')])], output_fields=[ModelOutput(name='event_id', description='Event ID', definition=FieldDefinition(kind='copy', inputs=[FieldRef(kind='source', dataset='events', column='event_id')])), ModelOutput(name='account_key', description='Account match', definition=FieldDefinition(kind='copy', inputs=[FieldRef(kind='source', dataset='events', column='account_id')])), ModelOutput(name='event_date', description='Event date', definition=FieldDefinition(kind='copy', inputs=[FieldRef(kind='source', dataset='events', column='event_date')])), ModelOutput(name='amount', description='Event amount', additivity='additive', definition=FieldDefinition(kind='copy', inputs=[FieldRef(kind='source', dataset='events', column='amount')]))], grain_key_fields=['event_id'], modelling_rationale='Reusable recorded observations at the declared grain')])
+    plan = ConceptualPlan(assumptions=[], unresolved_questions=[], business_processes=[BusinessProcessPlan(name='event_recording', description='Record each event')], dimensions=[DimensionPlan(name='dim_account', business_entity='Account', grain='one row per account', source_datasets=['accounts'], natural_key_fields=['account_key'], surrogate_key='account_key', output_fields=[ModelOutput(name='account_key', description='Account ID', definition=FieldDefinition(kind='copy', inputs=[FieldRef(dataset='accounts', column='account_id')])), ModelOutput(name='account_name', description='Account name', definition=FieldDefinition(kind='copy', inputs=[FieldRef(dataset='accounts', column='account_name')]))], grain_key_fields=['account_key'])], facts=[FactPlan(name='fact_events', business_process='event_recording', fact_type='transaction', grain='one row per event', dimension_links=[FactDimensionLink(dimension_model='dim_account', source_paths=[SourceMatchPath(source_dataset='events', steps=[MatchStep(pairs=[MatchPair(left=FieldRef(column='account_id', dataset='events'), right=FieldRef(column='account_key', model='dim_account'))])])], unmatched_policy='exclude', key_pairs=[OutputKeyPair(fact_field='account_key', dimension_field='account_key')])], output_fields=[ModelOutput(name='event_id', description='Event ID', definition=FieldDefinition(kind='copy', inputs=[FieldRef(dataset='events', column='event_id')])), ModelOutput(name='account_key', description='Account match', definition=FieldDefinition(kind='copy', inputs=[FieldRef(dataset='events', column='account_id')])), ModelOutput(name='event_date', description='Event date', definition=FieldDefinition(kind='copy', inputs=[FieldRef(dataset='events', column='event_date')])), ModelOutput(name='amount', description='Event amount', additivity='additive', definition=FieldDefinition(kind='copy', inputs=[FieldRef(dataset='events', column='amount')]))], grain_key_fields=['event_id'], modelling_rationale='Reusable recorded observations at the declared grain')])
     implementation = DimensionalPlan(files=[DbtFile(path='dim_account.sql', content="SELECT account_id AS account_key, account_id, account_name FROM {{ source('raw', 'accounts') }}"), DbtFile(path='fact_events.sql', content="SELECT event_id, account_id AS account_key, event_date, amount FROM {{ source('raw', 'events') }}"), DbtFile(path='schema.yml', content="version: 2\nmodels:\n  - name: dim_account\n    columns:\n      - name: account_key\n        data_tests: [unique, not_null]\n  - name: fact_events\n    columns:\n      - name: event_id\n        data_tests: [unique, not_null]\n      - name: account_key\n        data_tests:\n          - not_null\n          - relationships:\n              arguments:\n                to: ref('dim_account')\n                field: account_key\n")], explanation='Event grain with shared account context')
-    analysis = AnalyticalPlan(analyses=[AnalysisSpec(title='Amount by account', concept_id='amount_by_account', population_definition='Recorded events with matching accounts', question='Which accounts have the largest recorded amount?', rationale='Sum atomic event amounts using the validated account relationship.', grain='one row per account', dimensions=[AnalysisDimension(field='account_name', semantic_type='categorical', description='Account')], measures=[AnalysisMeasure(field='total_amount', semantic_type='numeric', description='Total recorded amount', additivity='additive')], visualisation_goal='Compare account totals', query=QueryDefinition(kind='direct', sql='SELECT d.account_name, SUM(f.amount) AS total_amount FROM main.fact_events f JOIN main.dim_account d USING (account_key) GROUP BY d.account_name ORDER BY total_amount DESC'), observation_rule=None)], qualifications=[], warnings=[])
+    analysis = AnalyticalPlan(analyses=[AnalysisSpec(title='Amount by account', concept_id='amount_by_account', population_definition='Recorded events with matching accounts', question='Which accounts have the largest recorded amount?', rationale='Sum atomic event amounts using the validated account relationship.', grain='one row per account', dimensions=[AnalysisDimension(field='account_name', semantic_type='categorical', description='Account')], measures=[AnalysisMeasure(field='total_amount', semantic_type='numeric', description='Total recorded amount', additivity='additive')], visualisation_goal='Compare account totals', query=QueryDefinition(sql='SELECT d.account_name, SUM(f.amount) AS total_amount FROM main.fact_events f JOIN main.dim_account d USING (account_key) GROUP BY d.account_name ORDER BY total_amount DESC'), observation_rule=None)], qualifications=[], warnings=[])
     monkeypatch.setattr(agents, 'conceptual', lambda *args, **kwargs: plan)
     implementation_failures = []
 
@@ -55,7 +56,7 @@ def workflow_case(tmp_path: Path, monkeypatch):
 
     def fake_plot(*args, original_request, **kwargs):
         plot_requests.append(original_request)
-        return PlottingPlan(function='bar', columns={'x': 'account_name', 'y': 'total_amount'}, filters=[], options={})
+        return PlottingPlan(function='bar', columns={'x': 'account_name', 'y': 'total_amount'}, options={})
     monkeypatch.setattr(agents, 'plot', fake_plot)
     return SimpleNamespace(paths=[accounts, events], root=tmp_path / 'runs',
                            implementation_failures=implementation_failures, analysis_calls=analysis_calls,
@@ -87,7 +88,64 @@ def test_uploaded_data_follows_agent_path_through_dbt_and_plot(workflow_case):
     assert not any(agent['agent'] == 'Finding' for agent in result['usage']['agents'])
     assert workflow_case.plot_requests == ['Compare accounts']
     assert [item['kind'] for item in result['events']].count('contract_check') >= 4
+    assert result['events'][-1]['message'] == 'Validated dashboard is ready'
     assert (Path(result['run_dir']) / result['charts'][0]['file']).exists()
+
+
+def analyses_sent(monkeypatch, *counts):
+    """Each Analyst call returns the next count of valid analyses, repeating the last; returns the feedback seen."""
+    agents.analyse()  # the fixture's first proposal has broken SQL
+    valid = agents.analyse()
+    spec = valid.analyses[0]
+    feedback = []
+
+    def analyse(*args, **kwargs):
+        count = counts[min(len(feedback), len(counts) - 1)]
+        feedback.append(kwargs['feedback'])
+        return valid.model_copy(update={'analyses': [
+            spec.model_copy(update={'title': f'{spec.title} {number}'}) for number in range(count)]})
+    monkeypatch.setattr(agents, 'analyse', analyse)
+    return feedback
+
+
+TOO_MANY = 'Analysis plan (analysis count) failed: 2 analyses were returned; the limit is 1'
+
+
+def test_too_many_analyses_go_back_to_the_analyst(workflow_case, monkeypatch):
+    feedback = analyses_sent(monkeypatch, 2, 1)
+    result = run(workflow_case.paths, 'Compare accounts', workflow_case.root,
+                 settings=ReleaseSettings(max_analyses=1))
+    assert result['status'] == 'complete', result.get('error')
+    assert feedback == ['', TOO_MANY]
+    assert [(a['status'], a.get('index')) for a in result['analysis_attempts']] == [('rejected', -1), ('accepted', None)]
+    assert [e['detail'] for e in result['events']
+            if (e['stage'], e['kind']) == ('analytical interpretation', 'repair')] == [{'error': TOO_MANY}]
+    assert len(result['analysis']['analyses']) == len(result['analysis_results']) == 1
+
+
+def test_too_many_analyses_every_time_fails_the_run(workflow_case, monkeypatch):
+    feedback = analyses_sent(monkeypatch, 2)
+    result = run(workflow_case.paths, 'Compare accounts', workflow_case.root,
+                 settings=ReleaseSettings(max_analyses=1))
+    assert result['status'] == 'failed'
+    assert result['error'] == f'AnalysisAcceptanceError: {TOO_MANY}'
+    assert feedback == ['', TOO_MANY, TOO_MANY]
+    assert [a['status'] for a in result['analysis_attempts']] == ['rejected'] * 3
+    assert 'analysis' not in result and 'analysis_results' not in result
+
+
+def test_a_skipped_chart_changes_the_final_message(workflow_case, monkeypatch):
+    analyses_sent(monkeypatch, 2)
+    plot = agents.plot
+
+    def fail_second(spec, *args, **kwargs):
+        if spec.title.endswith('1'):
+            raise ValueError('unusable plot')
+        return plot(spec, *args, **kwargs)
+    monkeypatch.setattr(agents, 'plot', fail_second)
+    result = run(workflow_case.paths, 'Compare accounts', workflow_case.root)
+    assert result['status'] == 'complete', result.get('error')
+    assert result['events'][-1]['message'] == 'Dashboard is ready, but 1 of 2 charts is missing'
 
 
 def test_tracker_failure_preserves_terminal_record(workflow_case, monkeypatch):

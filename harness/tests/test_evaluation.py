@@ -41,7 +41,7 @@ def test_result_checks_preserve_failure_before_later_pass(fresh, monkeypatch):
 def test_identical_geographic_trials_have_no_false_changes(fresh):
     script = [{"stage": "analysis", "responses": [{"input": fresh["proposal"]}]},
         {"stage": "plotting", "responses": [{"input": {"function": "scatter_map",
-        "columns": {"lat": "position", "lon": "reading"}, "filters": [], "options": {}}}]}]
+        "columns": {"lat": "position", "lon": "reading"}, "options": {}}}]}]
     ids = []
     for _ in range(2):
         prepared = prepare_trial(fresh["root"], fresh["id"], script=script)

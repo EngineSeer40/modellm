@@ -6,6 +6,8 @@ from collections import deque
 
 from strands.models import Model
 
+from src.core.contracts import upgrade_record
+
 from .io import canonical
 
 
@@ -105,7 +107,9 @@ def script_from_exchange(messages, output_tools):
         for block in message.get("content", []):
             use = block.get("toolUse")
             if use:
-                tools.append({"tool": "$output" if use["name"] in output_tools else use["name"], "input": use["input"]})
+                # A recorded submission goes back through today's strict format.
+                tools.append({"tool": "$output", "input": upgrade_record(use["input"])} if use["name"] in output_tools
+                             else {"tool": use["name"], "input": use["input"]})
         if tools:
             responses.append({"tools": tools})
     return responses

@@ -82,6 +82,9 @@ def plot_capabilities() -> dict:
         function = getattr(px, name)
         if not callable(function) or name.startswith("_"):
             continue
+        # It needs boundary geometry, which this renderer cannot supply.
+        if name == "choropleth_map":
+            continue
         parameters = inspect.signature(function).parameters
         if "title" not in parameters or ("data_frame" not in parameters and name != "imshow"):
             continue
@@ -104,7 +107,6 @@ def plot_descriptions() -> dict[str, str]:
         "bar_polar": "Compare magnitudes around directions or cyclic categories; expects angular positions and radial values.",
         "box": "Compare medians, spread and outliers between groups; expects individual numeric observations and optional categories.",
         "choropleth": "Compare values across geographic regions on a projected map; expects recognised region identifiers and numeric values.",
-        "choropleth_map": "Compare regions on a tile map; requires matching boundary geometry, which this renderer cannot currently supply.",
         "density_contour": "Contour observation counts in x/y bins with this renderer's defaults. Color separates groups rather than defining contour levels. Supplying z does not make these iso-value contours of that measurement; this renderer does not expose a different histfunc for this function. It cannot construct an irregular measured surface.",
         "density_heatmap": "Reveal hotspots and bands by binning observations across two dimensions; z is aggregated within bins, not interpolated into a measurement grid.",
         "density_map": "Reveal geographic concentrations or weighted hotspots; expects latitude/longitude in degrees and an optional intensity measure.",
@@ -252,8 +254,8 @@ def describe_plot_rows(frame: pd.DataFrame, function: str, columns: dict) -> tup
     with PLOTLY_LOCK:
         if drawable and not too_large:
             try:
-                figure = render_plot(frame, PlottingPlan(function=function, columns=columns,
-                                                         filters=[], options={}), "")
+                figure = render_plot(frame, PlottingPlan(function=function, columns=columns, options={}),
+                                     "", [])  # These rows are already the selected view's.
             except (ValueError, TypeError, KeyError, NotImplementedError) as exc:
                 drawable, reason = False, " ".join(str(exc).split())[:200].rstrip(".")
         if figure is not None and figure.data and function not in GRID_PLOTS and not on_map:
@@ -341,25 +343,13 @@ def representation_selections(database: Path, spec: AnalysisSpec, result: Accept
     return selections
 
 
-def validate_plot_spec(plot: PlottingPlan, result: AcceptedAnalysisResult,
-                       selection: list[ResultFilter] | None = None) -> None:
+def validate_plot_spec(plot: PlottingPlan, result: AcceptedAnalysisResult) -> None:
     validate_plot_arguments(plot)
-    if plot.filters != (selection or []):
-        raise ValueError("Plot filters must equal the supplied presentation selection; no additional population filters")
     available = set(result.columns)
     for argument, value in plot.columns.items():
         names = value if isinstance(value, list) else [value]
         if not names or any(name not in available for name in names):
             raise ValueError(f"Plot references a missing accepted-result column: {argument}={value}")
-    for selection in plot.filters:
-        if selection.field not in available:
-            raise ValueError(f"Plot filter references missing accepted-result column: {selection.field}")
-        if selection.operator == "eq" and len(selection.values) != 1:
-            raise ValueError("Plot eq filter needs one value")
-        if selection.operator == "in" and not selection.values:
-            raise ValueError("Plot in filter needs values")
-        if selection.operator == "is_null" and selection.values:
-            raise ValueError("Plot is_null filter takes no values")
 
 
 def accepted_result_plot_schema(
@@ -385,14 +375,14 @@ def validate_plot_candidate(frame: pd.DataFrame, plot: PlottingPlan, result: Acc
                             selection: list[ResultFilter], title: str):
     """Use the real renderer, retaining concise errors for model correction."""
     try:
-        validate_plot_spec(plot, result, selection)
-        figure = render_plot(frame, plot, title)
-        if not figure.data and not filter_frame(frame, plot.filters).empty:
+        validate_plot_spec(plot, result)
+        figure = render_plot(frame, plot, title, selection)
+        if not figure.data and not filter_frame(frame, selection).empty:
             raise ValueError("Renderer returned no traces for nonempty selected data")
         return figure
     except (ValueError, TypeError, KeyError, NotImplementedError) as exc:
         detail = " ".join(str(exc).split())[:350]
-        hint = "Correct the encoding using the supported arguments and exact selection; retain the essential analytical comparisons."
+        hint = "Correct the encoding using the supported arguments; retain the essential analytical comparisons."
         raise PlotValidationError(f"{plot.function}: {detail}. {hint}") from exc
 
 
@@ -416,10 +406,10 @@ def filter_frame(frame: pd.DataFrame, filters: list[ResultFilter]) -> pd.DataFra
     return frame
 
 
-def render_plot(frame: pd.DataFrame, plot: PlottingPlan, title: str):
-    """Use only the executed DataFrame as Plotly's data source."""
+def render_plot(frame: pd.DataFrame, plot: PlottingPlan, title: str, selection: list[ResultFilter]):
+    """Use only the selected rows of the executed DataFrame as Plotly's data source."""
     validate_plot_arguments(plot)
-    frame = filter_frame(frame, plot.filters)
+    frame = filter_frame(frame, selection)
     if plot.function in GRID_PLOTS:
         return render_grid(frame, plot, title)
     if plot.function == "imshow":

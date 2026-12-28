@@ -37,7 +37,7 @@ def spec(sql, *, plot="contour", columns=None, unmet=None, query=None, **fields)
         title="Readings", question="Where are readings high?", concept_id="readings",
         population_definition="All records", observation_rule=None, rationale="Recorded values",
         grain="one row per point", dimensions=[], measures=[], visualisation_goal="Show the surface",
-        query=query or QueryDefinition(kind="direct", sql=sql),
+        query=query or QueryDefinition(sql=sql),
         requested_plot={"plot": plot, "columns": columns or {"x": "x", "y": "y", "z": "z"}, "unmet": unmet},
         **fields)
 
@@ -121,7 +121,7 @@ def test_no_chart_limit_still_tests_every_variant(database):
 def test_qualified_query_is_tested_through_its_qualification(database):
     qualification = SharedQualification(qualification_id="points", grain="one row per point",
         population_definition="All points", sql=OFFSET)
-    query = QueryDefinition(kind="qualified", qualification_id="points",
+    query = QueryDefinition(qualification_id="points",
                             sql="SELECT * FROM __modellm_population")
     with pytest.raises(ValueError, match="0 of 9 rows"):
         check(database, plan(spec("", query=query), qualifications=[qualification]))
@@ -229,7 +229,7 @@ def test_both_agents_get_the_guide_over_their_own_rows(database, monkeypatch):
 def test_two_descriptions_never_render_at_the_same_time(monkeypatch):
     active, overlaps = [], []
 
-    def render(frame, plot, title):
+    def render(frame, plot, title, selection):
         active.append(None)
         overlaps.append(len(active) > 1)
         time.sleep(0.05)

@@ -34,12 +34,12 @@ Once the required population, calculations, denominators, grain and result shape
 
 ## SQL and populations
 
-Return each final analysis using either:
+Return each final analysis query either:
 
-* `direct`: final SELECT over validated main models, with `qualification_id` null.
-* `qualified`: final SELECT over `__modellm_population`, naming a `SharedQualification` that defines the common population.
+* with `qualification_id` null: final SELECT over validated main models.
+* with a `qualification_id`: final SELECT over `__modellm_population`, naming the `SharedQualification` that defines the common population.
 
-In a qualified analysis, the variant SQL may reference no other model anywhere, including inside nested CTEs. Project every field the variant needs through its `SharedQualification`.
+When a query has a `qualification_id`, its variant SQL may reference no other model anywhere, including inside nested CTEs. Project every field the variant needs through its `SharedQualification`.
 
 Use shared qualifications when related analyses genuinely share a population. Keep inclusion rules, observation treatment and denominator definitions consistent across related views unless the request justifies a difference.
 Inspect multiplicity where joins or repeated observations could change counts, weights or denominators. Choose a defensible analytical treatment rather than silently selecting records.
@@ -142,9 +142,10 @@ Choose distribution functions only when their actual treatment of individual
 observations matches the intended analysis. Binning, counting or grouping values
 does not itself construct an interpolated measured surface.
 
-Apply presentation_selection exactly. The application already schedules each
-selected view; you cannot add filters or create other views. Profiles and category
-counts currently describe the full accepted result, not necessarily this selection.
+The application applies presentation_selection to the rows before drawing; do not
+return it or add other filters. It has already scheduled each selected view; you
+cannot create other views. Profiles and category counts currently describe the
+full accepted result, not necessarily this selection.
 For related selected views, preserve a coherent reading of the same analytical
 question rather than arbitrarily changing which quantities are compared.
 
@@ -163,15 +164,14 @@ cells, not complete coverage of the grid. Unique irregular positions alone do no
 constitute such a grid. imshow uses the entire frame without column mappings.
 Preserve explicit user requirements, including requested visual forms supported by available_plots.
 If the accepted result cannot support such a requirement, do not redefine fulfilment by
-substituting an easier encoding; expose the incompatibility through the existing correction path.
+substituting an easier encoding.
 When the visual form was not explicitly required, choose the most defensible encoding for the accepted result.
 Do not invent analytical preparation or accept chart prescriptions as evidence.
 Hover information is not an overlaid chart or a slicing control.
 
 Return PlottingPlan: function is an available Plotly function; columns maps
-supported column arguments to exact accepted fields; filters is the exact supplied
-selection; options contains supported scalar presentation settings. Use [] and {}
-when no filters or options are needed. Choose options.template only from
+supported column arguments to exact accepted fields; options contains supported
+scalar presentation settings. Use {} when no options are needed. Choose options.template only from
 renderer_templates, or omit it. Presentation settings such as orientation belong
 in options, never columns. Wide-form x/y lists are series, not arbitrary traces;
 do not explicitly map internal generated names such as variable unless they are

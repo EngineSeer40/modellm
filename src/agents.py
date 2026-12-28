@@ -1,9 +1,11 @@
 import json
+import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pandas as pd
 from opentelemetry.util.types import AttributeValue
+from pydantic import ValidationError, field_validator
 
 from src.core.prompt import ANALYSIS, CONCEPTUAL_MODEL, DIMENSIONAL_MODEL, PLOTTING
 from src.core.prompt.analysis import ANALYSIS_PREVIEW_GUIDANCE
@@ -18,6 +20,7 @@ from .context_cost import (
     configured_cost_experiments,
     split_stable_and_repair_context,
 )
+from .core import contracts
 from .core.contracts import (
     AcceptedAnalysisResult,
     AnalysisFinding,
@@ -31,11 +34,51 @@ from .core.contracts import (
     ValidationIssue,
     registered_plot_templates,
 )
+from .modelling_validation import fact_sources
 from .visualisation import (
     accepted_result_plot_schema,
     plot_capabilities,
     plot_descriptions,
 )
+
+
+def _cards_before_stray_brackets(value) -> tuple[dict, str] | None:
+    """Split text that is one JSON object followed only by closing brackets and white space."""
+    if not isinstance(value, str):
+        return None
+    text = value.lstrip()
+    try:
+        cards, end = json.JSONDecoder().raw_decode(text)
+    except (ValueError, RecursionError):  # Very deep nesting goes back like any other unread text.
+        return None
+    removed = text[end:]
+    if not isinstance(cards, dict) or not re.fullmatch(r"\s*[\]}][\]}\s]*", removed):
+        return None
+    return cards, removed
+
+
+def checked_summary_schema(emit: Callable) -> type[ConceptualPlan]:
+    """Read page cards sent as text when the only fault is stray closing brackets after them."""
+
+    # The model sees this class's name and docstring as its tool, so it keeps both as they were.
+    class ConceptualPlan(contracts.ConceptualPlan):
+        @field_validator("summary", mode="wrap")
+        @classmethod
+        def stray_brackets_are_removed(cls, value, check):
+            found = _cards_before_stray_brackets(value)
+            if found:
+                cards, removed = found
+                try:
+                    summary = check(cards)
+                except ValidationError:
+                    pass  # Checked again as sent, so the Modeller gets the same error as for any text.
+                else:
+                    emit("conceptual modelling", "format_fix",
+                         "Removed stray characters after the page cards", {"removed": removed})
+                    return summary
+            return check(value)
+
+    return ConceptualPlan
 
 
 def conceptual(
@@ -69,7 +112,7 @@ def conceptual(
     )
     return invoke(
         prompt,
-        ConceptualPlan,
+        checked_summary_schema(emit),
         "conceptual modelling",
         emit,
         system_prompt,
@@ -89,9 +132,12 @@ def implement(
     cost_experiments: frozenset[str] | None = None,
     trace_attributes: Mapping[str, AttributeValue] | None = None,
 ) -> DimensionalPlan:
+    accepted = plan.model_dump(exclude={"summary"})
+    for fact, entry in zip(plan.facts, accepted["facts"]):
+        entry["source_datasets"] = fact_sources(plan, fact)
     prompt = split_stable_and_repair_context(
         {
-            "plan": plan.model_dump(exclude={"summary"}),
+            "plan": accepted,
             "profiles": profiles,
             "relationships": relationships,
         },
@@ -134,15 +180,12 @@ def analyse(
     semantic_plan = plan.model_dump(exclude={
         "summary": True,
         "dimensions": {"__all__": {"source_datasets"}},
-        "facts": {"__all__": {
-            "source_datasets": True,
-            "dimension_links": {"__all__": {"source_paths"}},
-        }},
+        "facts": {"__all__": {"dimension_links": {"__all__": {"source_paths"}}}},
     })
     for model in semantic_plan["dimensions"] + semantic_plan["facts"]:
         for field in model["output_fields"]:
             field["definition"]["inputs"] = [
-                ref for ref in field["definition"]["inputs"] if ref["kind"] == "model"
+                ref for ref in field["definition"]["inputs"] if ref["model"] is not None
             ]
 
     prompt = split_stable_and_repair_context(
@@ -169,8 +212,6 @@ def analyse(
         emit,
         ANALYSIS + (ANALYSIS_PREVIEW_GUIDANCE if small_previews else ""),
         tools=[
-            db.list_models,
-            db.describe_model,
             db.query_data_small_preview if small_previews else db.query_data,
             db.plot_guide,
         ],

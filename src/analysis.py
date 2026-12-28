@@ -31,12 +31,13 @@ class AnalysisAcceptanceError(RuntimeError):
         self.index = index
         self.title = title
         self.database_error = str(error)
-        super().__init__(f"Analysis {index} ({title}) failed: {error}")
+        subject = "Analysis plan" if index < 0 else f"Analysis {index}"
+        super().__init__(f"{subject} ({title}) failed: {error}")
 
 
 def analysis_statement(spec: AnalysisSpec, plan: AnalyticalPlan, model_names: list[str]) -> str:
     """Return the exact final SQL to execute, including an optional shared qualification."""
-    if spec.query.kind == "direct":
+    if spec.query.qualification_id is None:
         return validate_analysis_sql(spec.query.sql, model_names)
     qualifications = {item.qualification_id: item for item in plan.qualifications}
     if len(qualifications) != len(plan.qualifications):

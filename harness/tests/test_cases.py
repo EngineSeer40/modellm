@@ -14,7 +14,7 @@ def test_mixed_unit_case_renders_variants_and_assesses_actual_figures(fresh, mon
     spec["variant_field"] = "band"
     spec["measures"] = [{**spec["measures"][0], "field": field} for field in ("avg_cu_ppm", "avg_fe_pct")]
     plots = [{"function": "line", "columns": {"x": "position", "y": fields},
-        "filters": [{"field": "band", "operator": "eq", "values": [band]}], "options": {}}
+        "options": {}}
         for band, fields in [("A", ["avg_cu_ppm"]), ("B", ["avg_cu_ppm", "avg_fe_pct"])]]
     original = prepare_trial(fresh["root"], fresh["id"], script=[
         {"stage": "analysis", "responses": [{"input": proposal}]},
@@ -44,6 +44,29 @@ def test_mixed_unit_case_renders_variants_and_assesses_actual_figures(fresh, mon
 
     # A complete same-unit/same-measure control passes the scoped checks.
     plan, _ = load_plan(prepared["plan"])
+    chosen = [[{"field": "band", "operator": "eq", "values": [band]}] for band in ("A", "B")]
+    assert [item["presentation_selection"] for item in plan.recorded_plots] == chosen
+    assert [call["selection"] for call in boundary["plot_calls"]] == chosen
+
+    def replay(items):
+        trial = prepare_trial(fresh["root"], "variants", mode="replay", backend="recorded",
+            recorded_plots=items, case_evaluation=plan.case_evaluation.model_dump())
+        return run_worker(trial["plan"]), Path(trial["plan"]).parent
+
+    # A stored contract 7 plan carries its filter inside the plan, and still draws only those rows.
+    older = [{"result_index": i["result_index"], "plot": {**i["plot"], "filters": i["presentation_selection"]}}
+             for i in plan.recorded_plots]
+    outcome, directory = replay(older)
+    assert outcome.execution == "finished", outcome.failure
+    assert [call["selection"] for call in read(directory / "boundary.json")["plot_calls"]] == chosen
+    for index, call in enumerate(boundary["plot_calls"]):
+        assert read(directory / f"replay_{index}.json") == read(Path(prepared["plan"]).parent / call["figure"])
+
+    # With neither, a variant result is not drawn with every row.
+    outcome, directory = replay([{"result_index": 0, "plot": i["plot"]} for i in plan.recorded_plots])
+    assert outcome.execution != "finished"
+    assert "has no presentation_selection" in outcome.failure["message"]
+    assert not list(directory.glob("replay_*.json"))
     corrected = copy.deepcopy(plan.recorded_plots)
     corrected[1]["plot"]["columns"]["y"] = ["avg_cu_ppm"]
     control = prepare_trial(fresh["root"], "variants", mode="replay", backend="recorded",

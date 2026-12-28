@@ -9,7 +9,7 @@ from strands import tool
 
 from ..analysis import qualified_statement
 from ..config import current_settings
-from ..sql_policy import validate_analysis_sql, normalized_sql
+from ..sql_policy import validate_analysis_sql
 from ..visualisation import describe_plot_views, plot_capabilities, plot_guidance
 
 MAX_ANALYSIS_ROWS = 5000
@@ -38,26 +38,6 @@ class DuckDBAnalysisTools:
     def __init__(self, database: Path, model_names: list[str]):
         self.database = database
         self.model_names = model_names
-        self.executed_queries: set[str] = set()
-
-    @tool
-    def list_models(self) -> dict:
-        """List validated dbt models available for analysis."""
-        return {"models": self.model_names}
-
-    @tool
-    def describe_model(self, model: str) -> dict:
-        """Return schema and row count for a validated model."""
-        if model not in self.model_names:
-            raise ValueError(f"Unvalidated model: {model}")
-        with connect(self.database, read_only=True) as con:
-            columns = con.execute(f'DESCRIBE SELECT * FROM main."{model}"').fetchall()
-            rows = con.execute(f'SELECT count(*) FROM main."{model}"').fetchone()[0]
-        return {
-            "model": model,
-            "rows": rows,
-            "columns": [{"name": row[0], "type": row[1]} for row in columns],
-        }
 
     @tool
     def query_data(self, sql: str, limit: int = 500) -> dict:
@@ -66,8 +46,6 @@ class DuckDBAnalysisTools:
         frame, truncated = execute_analysis_sql(
             self.database, sql, self.model_names, max_rows=limit, require_complete=False
         )
-        self.executed_queries.add(normalized_sql(sql))
-
         return {
             "columns": list(frame.columns),
             "row_count": len(frame),
@@ -88,8 +66,8 @@ class DuckDBAnalysisTools:
     def plot_guide(self, plot: str, sql: str = "", columns: dict[str, str] | None = None,
                    qualification_sql: str = "", variant_field: str = "") -> dict:
         """Return how to prepare rows for one plot from available_plots and, given SQL and its position
-        and value columns, what the renderer makes of those rows. For a qualified query pass its
-        qualification_sql too.
+        and value columns, what the renderer makes of those rows. For a query with a qualification_id,
+        pass its qualification_sql too.
         """
         if plot not in plot_capabilities():
             raise ValueError(f"Unknown plot: {plot}. Use a name from available_plots.")

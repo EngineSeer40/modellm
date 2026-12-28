@@ -10,12 +10,13 @@ from importlib.metadata import version
 from pathlib import Path
 
 from src.config import ReleaseSettings, use_settings
+from src.core.contracts import upgrade_record
 from src.execution import terminate_group, use_budget
 from src.run import RunRecord
 from src.workspace import RunWorkspace
 
 from .contracts import AuthorizationRecord, CaseEvaluation, TrialPlan, TrialResult, Variant
-from .fixtures import clone_trial_database, fixture_dir, load_fixture, load_scenario, verify_fixture
+from .fixtures import clone_trial_database, fixture_dir, load_fixture, load_scenario, upgrade_fixture, verify_fixture
 from .io import digest, file_hash, now, read, seal, unseal, write
 
 PACKAGES = ("strands-agents", "pydantic", "duckdb", "pandas", "plotly", "sqlglot")
@@ -114,7 +115,8 @@ def prepare_trial(root, scenario_id, *, mode="pipeline", backend="scripted", var
                          "case_evaluation": case_evaluation,
                          "recorded_plots": recorded_plots or []})
     plan = TrialPlan(trial_id=workspace.run_id, prepared_at=now(), mode=mode, backend=backend,
-        fixture=fixture, fixture_hash=fingerprint, scenario=scenario, variant=variant,
+        # The embedded copy's identity: a converted older fixture no longer matches its stored seal.
+        fixture=fixture, fixture_hash=digest(fixture), scenario=scenario, variant=variant,
         variant_hash=digest(variant), source_root=str(workspace.run_dir / "code"), source_hashes=hashes,
         packages=packages, input_hash=input_hash, settings=settings, controls=controls,
         result_indexes=indexes if mode in {"plotting", "replay"} else [], view_ordinal=view_ordinal,
@@ -129,6 +131,7 @@ def prepare_trial(root, scenario_id, *, mode="pipeline", backend="scripted", var
 
 def load_plan(path):
     data, fingerprint = unseal(path)
+    data = {**data, "fixture": upgrade_fixture(data["fixture"])}
     return TrialPlan.model_validate(data), fingerprint
 
 
@@ -335,11 +338,15 @@ def run_worker(plan_path):
                             "limitation": "Evidence description only; no analytical or provider evaluation was executed"})
                     elif plan.recorded_plots:
                         by_index = {p.source_index: p for p in plan.fixture.plotting}
-                        for item in plan.recorded_plots:
+                        for item in map(upgrade_record, plan.recorded_plots):
                             fixed = by_index[item["result_index"]]
                             if item["result_index"] not in plan.result_indexes:
                                 raise ValueError("Recorded plot does not belong to selected result scope")
-                            selected = [ResultFilter.model_validate(s) for s in item["plot"].get("filters", [])]
+                            recorded = item.get("presentation_selection")
+                            if recorded is None and fixed.spec.variant_field:
+                                raise ValueError(f"Recorded plot for result {item['result_index']} has no presentation_selection, "
+                                                 f"and the result has a variant field ({fixed.spec.variant_field})")
+                            selected = [ResultFilter.model_validate(s) for s in recorded or []]
                             actual_schedule = workflow.representation_selections(workspace.database, fixed.spec, fixed.result)
                             if [s.model_dump() for s in selected] not in [[s.model_dump() for s in filters] for _, filters in actual_schedule]:
                                 raise ValueError("Recorded filter is not a scheduled selection")
@@ -364,7 +371,7 @@ def run_worker(plan_path):
                             acceptance_db = directory / "replay-acceptance.duckdb"
                             shutil.copyfile(workspace.database, acceptance_db)
                             replay_accepted = accept_analyses(acceptance_db, plan.fixture.model_names,
-                                AnalyticalPlan.model_validate(historical["analysis"]), max_charts=settings.max_charts)
+                                AnalyticalPlan.model_validate(upgrade_record(historical["analysis"])), max_charts=settings.max_charts)
                             observation.update(outcome="accepted", rows=[r.row_count for _, r in replay_accepted])
                         except ValueError as exc:
                             observation.update(outcome="rejected", failure=classify_failure(exc))

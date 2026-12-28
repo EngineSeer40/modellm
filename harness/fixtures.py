@@ -8,7 +8,7 @@ import pandas as pd
 
 from src.analysis import summarize_models
 from src.config import ReleaseSettings, use_settings
-from src.core.contracts import ConceptualPlan, AnalyticalPlan, AnalysisSpec, AcceptedAnalysisResult
+from src.core.contracts import ConceptualPlan, AnalyticalPlan, AnalysisSpec, AcceptedAnalysisResult, upgrade_record
 from src.context_cost import configured_cost_experiments
 from src.data import schemas
 from src.database import connect
@@ -23,9 +23,15 @@ def fixture_dir(root, fixture_id):
     return Path(root).resolve() / "fixtures" / safe_id(fixture_id)
 
 
+def upgrade_fixture(data):
+    """An older stored fixture's recorded plan and specs in today's shape, after any seal check."""
+    return {**data, "plan": upgrade_record(data["plan"]),
+            "plotting": [{**item, "spec": upgrade_record(item["spec"])} for item in data["plotting"]]}
+
+
 def load_fixture(root, fixture_id):
     data, fingerprint = unseal(fixture_dir(root, fixture_id) / "fixture.json")
-    return UpstreamFixture.model_validate(data), fingerprint
+    return UpstreamFixture.model_validate(upgrade_fixture(data)), fingerprint
 
 
 def load_scenario(root, scenario_id):
@@ -62,7 +68,7 @@ def _import(root, fixture_id, database, plan, request, settings, controls, prove
     shutil.copyfile(database, copied)
     if before != file_hash(database) or before != file_hash(copied) or (wal.exists() and wal.stat().st_size):
         raise ValueError("Source changed during import")
-    plan = ConceptualPlan.model_validate(plan)
+    plan = ConceptualPlan.model_validate(upgrade_record(plan))
     settings = ReleaseSettings(**settings)
     settings.validate()
     controls = sorted(configured_cost_experiments(frozenset(controls)))
@@ -80,7 +86,7 @@ def _import(root, fixture_id, database, plan, request, settings, controls, prove
         summaries = summarize_models(copied, names)
         plotting = []
         if record and record.get("analysis"):
-            proposal = AnalyticalPlan.model_validate(record["analysis"])
+            proposal = AnalyticalPlan.model_validate(upgrade_record(record["analysis"]))
             for i, metadata in enumerate(record.get("analysis_results", [])):
                 relation = metadata["relation"]
                 result_id = metadata.get("result_id", f"result_{i:02d}")
@@ -184,7 +190,7 @@ def create_plotting_fixture(root, fixture_id, spec, relation, result_id, new_id=
         with use_settings(ReleaseSettings(**fixture.settings)):
             result = accepted_metadata(database, relation, result_id)
     from src.analysis import validate_result_semantics
-    spec = AnalysisSpec.model_validate(spec)
+    spec = AnalysisSpec.model_validate(upgrade_record(spec))
     validate_result_semantics(spec, result)
     if request is not None and request != fixture.request and not reason:
         raise ValueError("An intentional request change needs a reason")

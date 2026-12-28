@@ -19,7 +19,7 @@ from src import agents, agent_runtime
 from src.analysis import (
     accept_analyses,
 )
-from src.visualisation import accepted_result_plot_schema, plot_capabilities, plot_descriptions, render_plot, validate_plot_spec
+from src.visualisation import accepted_result_plot_schema, plot_capabilities, plot_descriptions, validate_plot_candidate, validate_plot_spec
 from src.config import ReleaseSettings, use_settings
 from src.execution import use_budget
 from src.context_cost import COST_EXPERIMENT_STAGES, configured_cost_experiments, tool_result_offload_plugins
@@ -33,7 +33,7 @@ def analytical_spec():
         title="Recorded values", question="What values were recorded?", concept_id="values",
         population_definition="All recorded events", observation_rule=None,
         rationale="Retain event grain", grain="one row per event", dimensions=[], measures=[],
-        visualisation_goal="Show the distribution", query=QueryDefinition(kind="direct", sql="SELECT * FROM fact_events"),
+        visualisation_goal="Show the distribution", query=QueryDefinition(sql="SELECT * FROM fact_events"),
     )
 
 
@@ -96,7 +96,9 @@ def test_analysis_prompt_preserves_preview_controls_and_repair_context(monkeypat
     repaired = json.loads(captured[2][0][0][1]["text"])
     assert repaired["previous_analysis"] == previous.model_dump()
     assert repaired["previous_acceptance_error"] == "Rejected query"
-    first, second = [item[1]["tools"][2].tool_spec for item in captured[:2]]
+    offered = [[tool.tool_spec["name"] for tool in item[1]["tools"]] for item in captured[:2]]
+    assert offered == [["query_data", "plot_guide"]] * 2
+    first, second = [item[1]["tools"][0].tool_spec for item in captured[:2]]
     assert first["name"] == second["name"] == "query_data"
     assert first["inputSchema"]["json"]["properties"]["limit"]["default"] == 500
     assert second["inputSchema"]["json"]["properties"]["limit"]["default"] == 20
@@ -135,14 +137,14 @@ def test_analysis_handoff_preserves_semantics_without_dbt_lineage(monkeypatch, t
     plan.facts[0].output_fields.append(ModelOutput(
         name="signed_mass", description="Mass in grams", additivity="additive",
         definition=FieldDefinition(kind="derive", inputs=[
-            FieldRef(kind="source", dataset="field_notes", column="mass")
+            FieldRef(dataset="field_notes", column="mass")
         ], explanation="Negate removal measurements; leave missing values null"),
     ))
     plan.facts[0].output_fields.append(ModelOutput(
         name="mass_in_kg", description="Mass in kilograms", additivity="additive",
         definition=FieldDefinition(kind="derive", inputs=[
-            FieldRef(kind="model", model="fact_observations", column="signed_mass"),
-            FieldRef(kind="source", dataset="field_notes", column="unit_scale"),
+            FieldRef(model="fact_observations", column="signed_mass"),
+            FieldRef(dataset="field_notes", column="unit_scale"),
         ], explanation="Divide the signed mass by the source unit scale"),
     ))
     original = plan.model_dump()
@@ -152,7 +154,10 @@ def test_analysis_handoff_preserves_semantics_without_dbt_lineage(monkeypatch, t
     summaries = {"fact_observations": {"rows": 12, "preview": [{"signed_mass": -2}]}}
     agents.implement(plan, {}, [], lambda *a: None)
     # dbt receives the full plan except the display-only summary (contract 5).
-    assert json.loads(captured[-1][0][0]["text"])["plan"] == plan.model_dump(exclude={"summary"})
+    expected = plan.model_dump(exclude={"summary"})
+    # Facts no longer declare files (contract 8); code supplies them, dimension files included.
+    expected["facts"][0]["source_datasets"] = ["field_notes", "lab_notes", "registry"]
+    assert json.loads(captured[-1][0][0]["text"])["plan"] == expected
     agents.analyse("Compare mass", plan, schemas, summaries, lambda *a: None,
                    tmp_path / "models.duckdb")
     payload = json.loads(captured[-1][0][0]["text"])
@@ -179,12 +184,12 @@ def test_analysis_handoff_preserves_semantics_without_dbt_lineage(monkeypatch, t
     assert outputs["signed_mass"]["definition"]["explanation"] == "Negate removal measurements; leave missing values null"
     assert outputs["observation count"]["definition"]["value"] == 1
     assert outputs["mass_in_kg"]["definition"]["inputs"] == [{
-        "kind": "model", "dataset": None, "model": "fact_observations", "column": "signed_mass",
+        "dataset": None, "model": "fact_observations", "column": "signed_mass",
     }]
     for model in semantic["facts"] + semantic["dimensions"]:
         assert "source_datasets" not in model
         for field in model["output_fields"]:
-            assert all(ref["kind"] == "model" for ref in field["definition"]["inputs"])
+            assert all(ref["model"] is not None for ref in field["definition"]["inputs"])
     assert plan.model_dump() == original
 
 
@@ -302,12 +307,12 @@ def test_workflow_snapshots_controls_across_repairs(monkeypatch, tmp_path):
 def test_unknown_template_is_rejected_before_rendering():
     with pytest.raises(ValidationError, match="Unknown Plotly template"):
         PlottingPlan(function="scatter_map", columns={"lat": "latitude", "lon": "longitude"},
-                 filters=[], options={"template": "plotly_light"})
+                 options={"template": "plotly_light"})
 
 
 @pytest.mark.parametrize(("defect", "error"), [
     ("column", "missing accepted-result column: color=variable"),
-    ("filter", "Plot filters must equal the supplied presentation selection"),
+    ("filter", "Extra inputs are not permitted"),
 ])
 def test_plot_agent_corrects_result_contract_inside_one_budgeted_invocation(
     monkeypatch, analytical_spec, tmp_path, defect, error,
@@ -316,7 +321,7 @@ def test_plot_agent_corrects_result_contract_inside_one_budgeted_invocation(
     import strands.models
 
     good = {"function": "line", "columns": {"x": ["mean_reading", "p75_reading"], "y": "position"},
-            "filters": [], "options": {"orientation": "h"}}
+            "options": {"orientation": "h"}}
     bad = copy.deepcopy(good)
     if defect == "column": bad["columns"]["color"] = "variable"
     else: bad["filters"] = [{"field": "position", "operator": "eq", "values": [1]}]
@@ -338,7 +343,8 @@ def test_plot_agent_corrects_result_contract_inside_one_budgeted_invocation(
     with use_settings(settings), use_budget(settings) as budget:
         plot = agents.plot(analytical_spec, result,
                            lambda *e: events.append(e), tmp_path / "models.duckdb",
-                           original_request="Compare mean and upper-quartile readings", frame=frame)
+                           original_request="Compare mean and upper-quartile readings", frame=frame,
+                           selection=[ResultFilter(field="position", operator="eq", values=[2])])
         assert budget.calls == 2
     assert len(models) == 1
     assert len(models[0].requests) == 2
@@ -348,10 +354,14 @@ def test_plot_agent_corrects_result_contract_inside_one_budgeted_invocation(
     assert len([e for e in events if e[1] == "model_call" and e[3]["status"] == "started"]) == 1
     assert plot.model_dump() == good
     frame = pd.DataFrame({"position": [1, 2], "mean_reading": [2, 3], "p75_reading": [3, 4]})
-    assert len(render_plot(frame, plot, "Reading profile").data) == 2
+    # Whatever the Plotter returned, the drawn rows are the application's selection.
+    figure = validate_plot_candidate(frame, plot, result,
+                                     [ResultFilter(field="position", operator="eq", values=[2])], "Reading profile")
+    assert [(list(trace.x), list(trace.y)) for trace in figure.data] == [([3], [2]), ([4], [2])]
     # The final workflow guard still catches contracts bypassed with model_copy/construct.
-    with pytest.raises(ValueError, match=re.escape(error)):
-        validate_plot_spec(plot.model_copy(update=bad), result)
+    if defect == "column":
+        with pytest.raises(ValueError, match=re.escape(error)):
+            validate_plot_spec(plot.model_copy(update=bad), result)
 
 
 def test_scoped_plot_schemas_preserve_fields_and_isolate_result_and_selection():
@@ -364,14 +374,14 @@ def test_scoped_plot_schemas_preserve_fields_and_isolate_result_and_selection():
     second_schema = accepted_result_plot_schema(second, frame=pd.DataFrame({"other": [2]}))
     assert first_schema.model_json_schema() == second_schema.model_json_schema()
     assert set(first_schema.model_fields) == set(PlottingPlan.model_fields)
-    payload = {"function": "bar", "columns": {"y": "value"},
-               "filters": [item.model_dump() for item in selection], "options": {}}
-    selection[0].values[0] = "monthly"
+    payload = {"function": "bar", "columns": {"y": "value"}, "options": {}}
+    selection[0].field = "changed_after_scoping"
     assert first_schema.model_validate(payload).model_dump() == payload
-    assert second_schema.model_validate({"function": "bar", "columns": {"y": "other"},
-                                         "filters": [], "options": {}})
+    assert second_schema.model_validate({"function": "bar", "columns": {"y": "other"}, "options": {}})
     with pytest.raises(ValidationError, match="missing accepted-result column"):
-        second_schema.model_validate({**payload, "filters": []})
+        second_schema.model_validate(payload)
+    with pytest.raises(ValidationError, match="filters"):
+        first_schema.model_validate({**payload, "filters": []})
     assert first_schema.model_validate(payload)
     with pytest.raises(ValidationError, match="Unsupported plot column argument"):
         first_schema.model_validate({**payload, "columns": {"y": "value", "orientation": "h"}})
@@ -402,7 +412,7 @@ def test_plot_heals_render_failure_without_changing_nullable_data(plotting_model
     result = AcceptedAnalysisResult(result_id='result_00', relation='analysis."result_00"',
         row_count=3, columns={'position': 'INTEGER', 'reading': 'DOUBLE'}, profile=[])
     bad = {'function': 'scatter', 'columns': {'x': 'position', 'y': 'reading', 'size': 'reading'},
-           'filters': [], 'options': {}}
+           'options': {}}
     good = {**bad, 'columns': {'x': 'position', 'y': 'reading', 'color': 'reading'}}
     instances = plotting_model([('AcceptedResultPlottingPlan', bad), ('AcceptedResultPlottingPlan', good)])
     events = []
@@ -419,7 +429,7 @@ def test_plot_heals_render_failure_without_changing_nullable_data(plotting_model
 
 
 def test_plot_turn_limit_stops_uncorrectable_proposals(plotting_model, analytical_spec, tmp_path):
-    bad = {'function': 'scatter', 'columns': {'x': 'missing'}, 'filters': [], 'options': {}}
+    bad = {'function': 'scatter', 'columns': {'x': 'missing'}, 'options': {}}
     instances = plotting_model([('AcceptedResultPlottingPlan', bad)] * 8)
     result = AcceptedAnalysisResult(result_id='result_00', relation='analysis."result_00"',
         row_count=1, columns={'value': 'INTEGER'}, profile=[])
@@ -437,7 +447,7 @@ def test_plot_turn_limit_stops_uncorrectable_proposals(plotting_model, analytica
 def test_global_budget_is_not_local_plot_exhaustion(plotting_model, analytical_spec, tmp_path):
     from strands.types.exceptions import EventLoopException
 
-    bad = {'function': 'scatter', 'columns': {'x': 'missing'}, 'filters': [], 'options': {}}
+    bad = {'function': 'scatter', 'columns': {'x': 'missing'}, 'options': {}}
     instances = plotting_model([('AcceptedResultPlottingPlan', bad)] * 8)
     result = AcceptedAnalysisResult(result_id='result_00', relation='analysis."result_00"',
         row_count=1, columns={'value': 'INTEGER'}, profile=[])

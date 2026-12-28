@@ -33,12 +33,9 @@ def test_exact_variant_scope_and_null_selection(fresh):
     spec = proposal["analyses"][0]
     spec["query"]["sql"] = "SELECT *, CASE position WHEN 1 THEN 'A' WHEN 3 THEN 'B' ELSE NULL END AS band FROM fact_fresh"
     spec["variant_field"] = "band"
-    plots = []
-    for value in ["A", "B", None]:
-        plot = copy.deepcopy(fresh["good"])
-        plot["columns"].pop("color")
-        plot["filters"] = [{"field": "band", "operator": "is_null" if value is None else "eq", "values": [] if value is None else [value]}]
-        plots.append({"stage": "plotting", "responses": [{"input": plot}]})
+    plot = copy.deepcopy(fresh["good"])
+    plot["columns"].pop("color")
+    plots = [{"stage": "plotting", "responses": [{"input": plot}]}] * 3
     source = prepare_trial(fresh["root"], fresh["id"], script=[{"stage": "analysis", "responses": [{"input": proposal}]}, *plots])
     assert run_worker(source["plan"]).execution == "finished"
     import_run(fresh["root"], Path(source["plan"]).parent, "variants")
@@ -48,7 +45,7 @@ def test_exact_variant_scope_and_null_selection(fresh):
     boundary = read(Path(trial["plan"]).parent / "boundary.json")
     assert len(boundary["schedule"]) == 3
     assert [s["ordinal"] for s in boundary["schedule"] if s["selected"]] == [1]
-    assert boundary["plot_calls"][0]["selection"] == plots[1]["responses"][0]["input"]["filters"]
+    assert boundary["plot_calls"][0]["selection"] == [{"field": "band", "operator": "eq", "values": ["B"]}]
     assert boundary["schedule"][2]["selection"][0]["operator"] == "is_null"
 
 

@@ -145,10 +145,51 @@ def test_restricted_dbt_build_and_environment(tmp_path, monkeypatch):
         run_dbt(project, "run-operation")
 
 
+# Runs a dbt script with time.time() going back an hour, in that process only, once macros are parsed.
+STEPPED_CLOCK = """
+import runpy, sys, time
+from dbt.parser.manifest import ManifestLoader
+real_time, parse, behind = time.time, ManifestLoader.load_and_parse_macros, [0]
+def parse_then_step_back(*args):
+    result, behind[0] = parse(*args), 3600
+    return result
+ManifestLoader.load_and_parse_macros = parse_then_step_back
+time.time = lambda: real_time() - behind[0]
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+def test_dbt_build_survives_a_clock_that_steps_back(tmp_path, monkeypatch):
+    database = tmp_path / "models.duckdb"
+    with connect(database, ingest=True) as con:
+        con.execute("CREATE SCHEMA raw")
+        con.execute("CREATE TABLE raw.accounts AS SELECT 1 AS id")
+    project = tmp_path / "dbt"
+    write_project(project, database, ["accounts"], implementation())
+    clock = tmp_path / "stepped_clock.py"
+    clock.write_text(STEPPED_CLOCK)
+    real_run = subprocess.run
+    script = None
+
+    def with_stepped_clock(args, **kwargs):
+        python, isolated, launcher, *rest = args
+        assert Path(launcher).name == "dbt_launcher.py"
+        return real_run([python, isolated, str(clock), script or launcher, *rest], **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", with_stepped_clock)
+    result = run_dbt(project, "build")
+    assert result["ok"], result["output"]
+    # Without the launcher the same step must still break dbt, or the check above proves nothing.
+    script = str(Path(sys.executable).parent / "dbt")
+    result = run_dbt(project, "build")
+    assert not result["ok"] and "unable to infer all dependencies" in result["output"], result["output"]
+
+
 def test_sdk_internal_cycles_share_one_budget():
     # An invalid structured tool response normally causes another SDK model call.
-    model = LocalModel([("PlottingPlan", {"function":"bar", "columns":{}, "filters":[], "options":{"template":"missing"}}),
-                        ("PlottingPlan", {"function":"bar", "columns":{}, "filters":[], "options":{}})])
+    model = LocalModel([("PlottingPlan", {"function":"bar", "columns":{}, "options":{"template":"missing"}}),
+                        ("PlottingPlan", {"function":"bar", "columns":{}, "options":{}})])
     budget = RunBudget(ReleaseSettings(max_model_calls=1))
     agent = Agent(model=model, callback_handler=None, hooks=[budget.hooks(DEFAULT_MODEL, "ap-southeast-2")])
     async def consume():
@@ -164,7 +205,7 @@ class FailingModel(LocalModel):
     """Fails the first call as the provider would, then answers."""
 
     def __init__(self, error, *, started=False):
-        super().__init__([("PlottingPlan", {"function":"bar", "columns":{}, "filters":[], "options":{}})])
+        super().__init__([("PlottingPlan", {"function":"bar", "columns":{}, "options":{}})])
         self.error, self.started = error, started
         self.attempts = 0
 

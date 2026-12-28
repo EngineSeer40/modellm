@@ -2,7 +2,14 @@
 
 from pathlib import Path
 
-from .core.contracts import ConceptualPlan, FieldRef, ModelOutput, ValidationIssue
+from .core.contracts import (
+    ConceptualPlan,
+    DimensionPlan,
+    FactPlan,
+    FieldRef,
+    ModelOutput,
+    ValidationIssue,
+)
 from .database import connect
 from .data import identifier
 
@@ -12,7 +19,23 @@ def field_inputs(field: ModelOutput) -> list[FieldRef]:
 
 
 def ref_container(ref: FieldRef) -> tuple[str, str]:
-    return (ref.kind, ref.dataset if ref.kind == "source" else ref.model)
+    return ("source", ref.dataset) if ref.dataset is not None else ("model", ref.model)
+
+
+def fact_sources(plan: ConceptualPlan, fact: FactPlan) -> list[str]:
+    """Uploaded files named by a fact's inputs and paths, or behind its dimensions."""
+    dimensions = {d.name: d for d in plan.dimensions}
+    refs = [ref for field in fact.output_fields for ref in field_inputs(field)]
+    found = set()
+    for link in fact.dimension_links:
+        dimension = dimensions.get(link.dimension_model)
+        if dimension:
+            found.update(dimension.source_datasets)
+        for path in link.source_paths:
+            found.add(path.source_dataset)
+            refs += [ref for step in path.steps for pair in step.pairs for ref in (pair.left, pair.right)]
+    found.update(ref.dataset for ref in refs if ref.dataset is not None)
+    return sorted(found)
 
 
 def plan_issues(
@@ -43,8 +66,8 @@ def plan_issues(
             )
         )
 
-    def reference(ref, path, declared):
-        if ref.kind == "source":
+    def reference(ref, path, declared=None):
+        if ref.dataset is not None:
             if ref.dataset not in sources:
                 issue(
                     "unknown_source",
@@ -61,7 +84,7 @@ def plan_issues(
                     sorted(sources[ref.dataset]),
                     ref.column,
                 )
-            if ref.dataset not in declared:
+            if declared is not None and ref.dataset not in declared:
                 issue(
                     "undeclared_source",
                     path,
@@ -102,7 +125,9 @@ def plan_issues(
     for model in models:
         if len(outputs[model.name]) != len(model.output_fields):
             issue("duplicate_output", model.name, "Each output must be declared once")
-        for name in model.source_datasets:
+        # Only dimensions declare their files; a fact's are worked out from its references.
+        declared = model.source_datasets if isinstance(model, DimensionPlan) else None
+        for name in declared or []:
             if name not in sources:
                 issue(
                     "unknown_source",
@@ -118,9 +143,9 @@ def plan_issues(
                 reference(
                     ref,
                     f"{model.name}.output_fields.{field.name}.definition.inputs[{index}]",
-                    model.source_datasets,
+                    declared,
                 )
-                if ref.kind == "model":
+                if ref.model is not None:
                     field_graph[node].add((ref.model, ref.column))
                     if ref.model != model.name:
                         model_graph[model.name].add(ref.model)
@@ -140,7 +165,7 @@ def plan_issues(
                 return None
             found = set()
             for ref in field_inputs(fact_fields[column]):
-                if ref.kind == "source":
+                if ref.dataset is not None:
                     found.add(ref.dataset)
                 elif ref.model == fact.name:
                     upstream = local_sources(ref.column, (*trail, column))
@@ -176,12 +201,12 @@ def plan_issues(
                 output(link.dimension_model, pair.dimension_field, path)
             for pi, match_path in enumerate(link.source_paths):
                 pp = f"{path}.source_paths[{pi}]"
-                if match_path.source_dataset not in fact.source_datasets:
+                if match_path.source_dataset not in sources:
                     issue(
-                        "undeclared_source",
+                        "unknown_source",
                         pp,
-                        "Path must start at a declared fact source",
-                        fact.source_datasets,
+                        f"Path must start at an uploaded file, not {match_path.source_dataset}. Uploaded files: {', '.join(sorted(sources))}",
+                        sorted(sources),
                         match_path.source_dataset,
                     )
                 seen = {("source", match_path.source_dataset)}
@@ -197,7 +222,7 @@ def plan_issues(
                         )
                     for pair in step.pairs:
                         local_input = (
-                            pair.left.kind == "model" and pair.left.model == fact.name
+                            pair.left.model == fact.name
                             and local_sources(pair.left.column) == {match_path.source_dataset}
                         )
                         if ref_container(pair.left) not in seen and not local_input:
@@ -207,13 +232,8 @@ def plan_issues(
                                 "Left endpoint must be in the source, an already reached container, or a fact-local output derived from this source before dimension resolution",
                             )
                         for ref in (pair.left, pair.right):
-                            reference(
-                                ref,
-                                sp,
-                                fact.source_datasets
-                                + (dimension.source_datasets if dimension else []),
-                            )
-                            if ref.kind == "model" and ref.model != fact.name:
+                            reference(ref, sp)
+                            if ref.model is not None and ref.model != fact.name:
                                 model_graph[fact.name].add(ref.model)
                     seen.update(destinations)
                 if destinations != {("model", link.dimension_model)}:
@@ -290,6 +310,6 @@ def validate_built_models(
                 for step in path.steps:
                     for pair in step.pairs:
                         for endpoint in (pair.left, pair.right):
-                            if endpoint.kind == "model" and endpoint.column not in built_schemas.get(endpoint.model, {}):
+                            if endpoint.model is not None and endpoint.column not in built_schemas.get(endpoint.model, {}):
                                 issues.append(f"{endpoint.model} omits match output {endpoint.column} required by {fact.name}")
     return sorted(set(issues))
