@@ -1,8 +1,10 @@
 """Running a case, with every agent and dbt replaced by stand-ins. No model is ever called."""
 
+import hashlib
 import json
 import os
 import re
+import subprocess
 import time
 from pathlib import Path
 
@@ -199,15 +201,27 @@ def test_a_paid_run_ends_with_six_points_a_score_for_each_result_and_the_cost(tm
     assert "Never reached" not in text and "can't be shown" not in text
     [result] = record["analysis_results"]
     [passed] = read_scores(record["run_id"], scores)
-    assert result["rows"] == 72 and passed["item"].startswith(result["result_id"]) and passed["answer"] == "pass"
+    assert result["rows"] == 72 and passed["metadata"]["item"].startswith(result["result_id"])
+    assert passed["value"] == "pass"
     assert "1 conversation," in text and "4 model calls" in text and "1 model call," not in text
     assert re.search(r"Total +USD 0\.0[1-9]", text)
 
-    # The case is named beside the scores and in the view, and not in the run's record.
+    # The case is named in evaluation.json and in the view, and not in the run's record.
     assert f"Case: {NAME} (data D1, request R1)" in text
-    case = json.loads((scores / f"{record['run_id']}.case.json").read_text())
-    assert (case["case"], case["data_level"], case["request_level"]) == (NAME, "D1", "R1")
-    assert case["started_at_utc"] and NAME not in json.dumps(record)
+    was = json.loads((runs / record["run_id"] / "evaluation.json").read_text())
+    case, loaded = was["case"], load_case(NAME)
+    assert (case["name"], case["data_level"], case["request_level"]) == (NAME, "D1", "R1")
+    assert (case["request"], case["strains"], case["set"], case["why"], case["facts"]) == (
+        loaded.request, list(loaded.strains), loaded.set, loaded.why, loaded.facts)
+    assert case["files"] == [{"name": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                             for path in loaded.files]
+    setup = was["setup"]
+    assert (setup["name"], setup["region"]) == ("default", record["release_settings"]["region"])
+    assert setup["models"]["model_id"] == record["release_settings"]["model_id"]
+    assert setup["limits"]["max_cost_usd"] == 0.75 and setup["limits"]["max_model_calls"] == 60
+    assert setup["cost_experiments"] == record["cost_experiments"]
+    assert len(was["commit"]) == 40 and "git_error" not in was
+    assert was["started_at_utc"] and NAME not in json.dumps(record)
 
     # A run that fails is still opened, and the exit code says that it failed.
     monkeypatch.setattr(agents, "analyse", forbidden)
@@ -281,3 +295,94 @@ def test_neither_clean_up_deletes_the_others_runs(tmp_path, stand_ins, monkeypat
     cleaned = cleanup_run_workspaces(app, active=set(), settings=ReleaseSettings())
     assert cleaned["removed_workspaces"] == 1 and not app_run.exists()
     assert evaluation_run.is_dir() and new_run.is_dir()
+
+
+def test_the_patch_applied_to_the_commit_gives_the_code_that_ran(tmp_path, capsys):
+    repo, clean, folder = tmp_path / "repo", tmp_path / "clean", tmp_path / "run"
+
+    def git(*args, cwd=repo):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd,
+                              check=True, capture_output=True).stdout
+
+    def files(root):
+        return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*")
+                if p.is_file() and ".git" not in p.parts}
+
+    (repo / "src").mkdir(parents=True)
+    folder.mkdir()
+    git("init", "-q")
+    (repo / ".gitignore").write_text("*.log\nruns/\n")
+    (repo / "src" / "changed.py").write_text("before\n")
+    (repo / "src" / "deleted.py").write_text("gone\n")
+    git("add", ".")
+    git("commit", "-qm", "first")
+    assert running.code_state(folder, repo)["patch"] is None and not list(folder.iterdir())
+
+    (repo / "src" / "changed.py").write_text("after\n")
+    (repo / "src" / "deleted.py").unlink()
+    (repo / "src" / "new [1].bin").write_bytes(b"\0\xff")
+    (repo / "src" / "ignored.log").write_text("not code")
+    (repo / "evaluation" / "runs").mkdir(parents=True)
+    (repo / "evaluation" / "new_check.py").write_text("a new evaluator\n")
+    (repo / "evaluation" / "runs" / "result.json").write_text("not code")
+    index = (repo / ".git" / "index").read_bytes()
+    state = running.code_state(folder, repo)
+    assert (repo / ".git" / "index").read_bytes() == index
+    assert (state["patch"], state["untracked"]) == ("code.patch", ["evaluation/new_check.py", "src/new [1].bin"])
+
+    git("clone", "-q", str(repo), str(clean), cwd=tmp_path)
+    git("checkout", "-q", state["commit"], cwd=clean)
+    git("apply", str(folder / "code.patch"), cwd=clean)
+    ignored = {"src/ignored.log", "evaluation/runs/result.json"}
+    assert files(clean) == {name: content for name, content in files(repo).items() if name not in ignored}
+
+    # A Git failure is recorded and printed, and doesn't raise.
+    state = running.code_state(folder, tmp_path / "absent")
+    assert state["commit"] is None and state["git_error"] in capsys.readouterr().out
+
+
+def test_the_page_is_saved_for_a_finished_and_a_failed_run_and_its_failure_harms_nothing(tmp_path, stand_ins,
+                                                                                          monkeypatch, capsys):
+    def run_one(folder: str) -> tuple[int, str, Path, dict]:
+        runs = tmp_path / folder
+        code = main(["run", NAME, "--paid"], tmp_path / "scores", runs)
+        record = only_run(runs)
+        return code, capsys.readouterr().out, runs / record["run_id"], record
+
+    code, text, run_dir, record = run_one("finished")
+    page = run_dir / "page.html"
+    assert code == 0 and f"Page:   {page}" in text and "page of this run" not in text
+    assert page.read_text(encoding="utf-8").rstrip().endswith("</html>")
+
+    def broken(state):
+        raise RuntimeError("no room\nleft")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(running, "single_file", broken)
+        code, text, run_dir, record = run_one("unsaved")
+    assert code == 0 and record["status"] == "complete" and read_scores(record["run_id"], tmp_path / "scores")
+    assert "The page of this run wasn't saved. RuntimeError: no room left\n" in text
+    assert not (run_dir / "page.html").exists() and "Page:" not in text
+
+    monkeypatch.setattr(agents, "analyse", forbidden)
+    code, text, run_dir, record = run_one("failed")
+    assert code == 1 and record["status"] == "failed"
+    assert (run_dir / "page.html").is_file() and f"Page:   {run_dir / 'page.html'}" in text
+
+
+def test_the_dry_run_shows_the_experiment_name_and_refuses_one_langfuse_would_not_keep(tmp_path, monkeypatch,
+                                                                                       capsys):
+    monkeypatch.setattr(running, "run_as_experiment", forbidden)
+    monkeypatch.setattr(running, "configure_langfuse", forbidden)
+    monkeypatch.setattr(langfuse, "Langfuse", forbidden)
+    runs, scores = tmp_path / "runs", tmp_path / "scores"
+
+    assert main(["run", NAME], scores, runs) == 0
+    assert f"Experiment: {NAME} <new run ID>\n" in capsys.readouterr().out
+    assert main(["run", NAME, "--experiment", "first series"], scores, runs) == 0
+    text = capsys.readouterr().out
+    assert "Experiment: first series\n" in text and f"run {NAME} --paid --experiment 'first series'\n" in text
+    for refused in ("", " ", "x" * 201):
+        assert main(["run", NAME, "--paid", "--experiment", refused], scores, runs) == 1
+        assert "1 to 200 characters" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []

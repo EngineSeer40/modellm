@@ -1,6 +1,7 @@
 """A run as plain text, from its record and its scores. Nothing is written and the database isn't opened."""
 
 import json
+import re
 import shlex
 from pathlib import Path
 from textwrap import TextWrapper
@@ -10,7 +11,8 @@ from src.points import CHARTS, INTAKE, MODELS, PAGE, PLAN, POINTS, RESULTS
 from src.ui.progress import duration_label
 from src.ui.story import agent_groups, model_label
 
-from .scoring import SCORES, case_path, load_evaluators, load_record, reached, read_scores, scores_path
+from .scoring import (CODE, ERROR, PERSON, SCORES, load_evaluators, load_record, reached, read_case, read_scores,
+                      scores_path)
 
 ROOT = Path(__file__).parents[1]
 # Where a run ID is looked up. The same run in two places is taken from the first.
@@ -57,7 +59,7 @@ def show(folder: Path, scores: Path = SCORES) -> str:
     how_to_score = f"uv run --frozen python -m evaluation score {shlex.quote(str(folder))}"
 
     lines = [f"Run {run_id}", f"Status: {record.get('status', 'not recorded')}"]
-    lines += _safely(lambda: _case(run_id, scores))
+    lines += _safely(lambda: _case(folder, run_id, scores))
     lines += _safely(lambda: _wrap(f"Final message: {_final_message(record)}", after="  "))
     lines += ["", "Request"]
     lines += _safely(lambda: [line for paragraph in str(record.get("request") or "not recorded").splitlines()
@@ -70,13 +72,20 @@ def show(folder: Path, scores: Path = SCORES) -> str:
             lines += _safely(lambda: VIEWS[point](record))
         else:
             lines.append("  Never reached by this run.")
+        for said in SAID.get(point, ()):  # Also for a point never reached: its attempts may all have been rejected.
+            lines += _safely(lambda: said(record))
         if record.get("status") == "failed" and point == stopped:
             lines += _safely(lambda: _wrap(f"The run stopped here with this error: {record.get('error')}", "  "))
-        own = [score for score in found if score["point"] == point]
+        own = [score for score in found if (score.get("metadata") or {}).get("point") == point]
         if own:
             lines += _safely(lambda: _scores(own))
-        elif point in attached and reached(record, point):
+        if point in attached and reached(record, point) and not any(score["source"] == CODE for score in own):
             lines += ["  Not scored yet. To score this run:", f"    {how_to_score}"]
+
+    elsewhere = [score for score in found if (score.get("metadata") or {}).get("point") not in POINTS]
+    if elsewhere:
+        lines += ["", "Scores on no point"]
+        lines += _safely(lambda: _scores(elsewhere))
 
     lines += ["", "Cost and time"]
     lines += _safely(lambda: _cost(record))
@@ -91,12 +100,13 @@ def show(folder: Path, scores: Path = SCORES) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _case(run_id: str, scores: Path) -> list[str]:
-    path = case_path(run_id, scores)
-    if not path.is_file():
-        return []
-    case = json.loads(path.read_text(encoding="utf-8"))
-    return [f"Case: {case['case']} (data {case['data_level']}, request {case['request_level']})"]
+def _case(folder: Path, run_id: str, scores: Path) -> list[str]:
+    case = read_case(folder)
+    old = Path(scores) / f"{run_id}.case.json"  # Where the one run made before evaluation.json names its case.
+    if case is None and old.is_file():
+        case = json.loads(old.read_text(encoding="utf-8"))
+        case["name"] = case["case"]
+    return [f"Case: {case['name']} (data {case['data_level']}, request {case['request_level']})"] if case else []
 
 
 def _safely(view) -> list[str]:
@@ -127,10 +137,10 @@ def _fit(items: list[list[str]], noun: str, limit: int = LINES) -> list[str]:
     return [*lines, f"  ... and {len(items) - shown} more {noun}"]
 
 
-def _names(names, most: int = 6) -> str:
+def _names(names, most: int = 6, between: str = ", ") -> str:
     names = [str(name) for name in names]
     more = f" and {len(names) - most} more" if len(names) > most else ""
-    return ", ".join(names[:most]) + more
+    return between.join(names[:most]) + more
 
 
 def _count(number: int, noun: str) -> str:
@@ -255,19 +265,128 @@ def _page(record: dict) -> list[str]:
 VIEWS = {INTAKE: _intake, PLAN: _plan, MODELS: _models, RESULTS: _results, CHARTS: _charts, PAGE: _page}
 
 
+def _said(speaker: str, texts, noun: str) -> list[str]:
+    """What an agent said, two lines each. Three fit; the rest are counted."""
+    return _fit([_wrap(f"{speaker}: {' '.join(str(text).split())}", "  ", "    ", 2) for text in texts], noun, 7)
+
+
+def _reason(attempt: dict) -> str:
+    """Why an attempt was sent back: the Modeller's has `issues`, the others' an `error`."""
+    if issues := attempt.get("issues"):
+        found = [f"{issue['path']}: {issue['message']}" if isinstance(issue, dict) else issue for issue in issues]
+        return (f"{len(found)} problems: " if len(found) > 1 else "") + _names(found, 3, "; ")
+    error = str(attempt.get("error") or "not recorded")
+    # A failed dbt build keeps the end of its log, so what failed is named at the end of it.
+    if nodes := re.search(r"^Failing dbt nodes: (.*)$", error, re.MULTILINE):
+        failed = [f"{node['name'].split('.')[2]}: {' '.join(str(node['message']).split())}"
+                  for node in json.loads(nodes[1]) if node["status"] != "skipped"]
+        return _names(failed, 3, "; ")
+    lines = error.splitlines()
+    first = next((number for number, line in enumerate(lines) if "Error" in line or "ERROR" in line), 0)
+    return " ".join(" ".join(lines[first:]).split())
+
+
+def _rejected(record: dict, field: str, speaker: str) -> list[str]:
+    attempts = []
+    for attempt in record.get(field) or []:
+        if attempt.get("status") == "rejected":
+            title = f" ({attempt['title']})" if attempt.get("title") else ""
+            text = f"{speaker}'s attempt {attempt.get('attempt', '?')} was rejected{title}: {_reason(attempt)}"
+            attempts.append(_wrap(text, "  ", "    ", 3))
+    return _fit(attempts, "rejected attempts", 9)
+
+
+def _modeller_rejected(record: dict) -> list[str]:
+    return _rejected(record, "conceptual_attempts", "Modeller")
+
+
+def _assumptions(record: dict) -> list[str]:
+    return _said("Modeller assumed", (record.get("plan") or {}).get("assumptions") or [], "assumptions")
+
+
+def _open_questions(record: dict) -> list[str]:
+    return _said("Modeller left open", (record.get("plan") or {}).get("unresolved_questions") or [],
+                 "open questions")
+
+
+def _dbt_rejected(record: dict) -> list[str]:
+    return _rejected(record, "dbt_attempts", "dbt engineer")
+
+
+def _explanation(record: dict) -> list[str]:
+    # It is Markdown: the headings are left out, to leave room for what it says.
+    text = " ".join(line for line in str(record.get("dbt_explanation") or "").splitlines()
+                    if not line.startswith("#"))
+    return _said("dbt engineer explained", [text], "explanations") if text.strip() else []
+
+
+def _analyst_rejected(record: dict) -> list[str]:
+    return _rejected(record, "analysis_attempts", "Analyst")
+
+
+def _warnings(record: dict) -> list[str]:
+    return _said("Analyst warned", (record.get("analysis") or {}).get("warnings") or [], "warnings")
+
+
+def _unmet(record: dict) -> list[str]:
+    unmet = []
+    for spec in (record.get("analysis") or {}).get("analyses") or []:
+        requested = spec.get("requested_plot") or {}
+        if requested.get("unmet"):
+            unmet.append(f"{requested.get('plot')} chart for {spec.get('title')}. {requested['unmet']}")
+    return _said("Analyst, requested chart not met", unmet, "unmet charts")
+
+
+# What the agents said and had sent back, shown under the point it belongs to.
+SAID = {PLAN: (_modeller_rejected, _assumptions, _open_questions), MODELS: (_dbt_rejected, _explanation),
+        RESULTS: (_analyst_rejected, _warnings, _unmet)}
+
+
 def _scores(scores: list[dict]) -> list[str]:
-    lines, heading = [], None
+    """The newest version of each check, then the scores that people and others gave."""
+    lines, checks, others = [], {}, []
     for score in scores:
-        check = f"{score['evaluator']} v{score['version']}"
-        if (check, score["question"]) != heading:
-            heading = (check, score["question"])
-            lines += _wrap(f"Score from {check}: {score['question']}", "  ", "  ")
-        about = score.get("item") or "the whole point"
-        answer = (score["answer"].upper() if score["status"] == "scored"
-                  else "ERROR (the check itself failed; this is not a fail)")
-        lines += _wrap(f"{answer}  {about}", "    ", "  ")
-        lines += _wrap(score["reason"], "      ")
+        version = (score.get("metadata") or {}).get("version")
+        if score["source"] == CODE and version is not None:
+            checks.setdefault(score["name"], {}).setdefault(version, []).append(score)
+        else:
+            others.append(score)
+    for name, versions in checks.items():
+        newest = max(versions)
+        answers = sorted(versions[newest], key=lambda score: score["value"] != ERROR)  # An error first.
+        heading = None
+        for position, score in enumerate(answers):
+            question = score["metadata"]["question"]
+            if question != heading:
+                heading = question
+                lines += _wrap(f"Score from {name} v{newest}: {question}", "  ", "  ")
+            if position and answers[position - 1]["value"] == ERROR:
+                lines.append("    What follows was answered before the failed attempt.")
+            lines += _answer(score)
+        if len(versions) > 1:
+            lines.append(f"  {_count(len(versions) - 1, 'older version')} of {name} stored, not shown.")
+    for score in others:
+        by = "a person" if score["source"] == PERSON else score["source"]
+        lines += _wrap(f"Score from {by}: {score['name']}", "  ", "  ")
+        lines += _answer(score)
     return lines
+
+
+def _answer(score: dict) -> list[str]:
+    metadata = score.get("metadata") or {}
+    value, comment = (metadata.get(key, score.get(key)) for key in ("value", "comment"))
+    about = metadata.get("item") or "the whole point"
+    by = [str(metadata["agent"])] if "agent" in metadata else []
+    by += [f"attempt {metadata['attempt']}"] if "attempt" in metadata else []
+    if by:
+        about = f"{about} ({', '.join(by)})"
+    if score["source"] == CODE and value == ERROR:
+        lines = _wrap(f"ERROR (the check itself failed; this is not a fail)  {about}", "    ", "  ")
+    elif score.get("dataType") == "TEXT":
+        lines = [*_wrap(about, "    ", "  "), *_wrap(value, "      ")]
+    else:
+        lines = _wrap(f"{str(value).upper()}  {about}", "    ", "  ")
+    return lines + (_wrap(comment, "      ") if comment else [])
 
 
 def _cost(record: dict) -> list[str]:
@@ -294,7 +413,9 @@ def _cost(record: dict) -> list[str]:
 
 def _files(record: dict, folder: Path) -> list[str]:
     charts = sorted(path.name for path in folder.glob("chart_*.json"))
+    page = folder / "page.html"
     return [f"  Record: {folder / 'result.json'}",
+            *([f"  Page:   {page}"] if page.is_file() else []),
             f"  Charts: {folder}" if charts else "  Charts: none",
             *_wrap(", ".join(charts), "    "),
             f"  Trace:  {record.get('langfuse_trace_url') or 'none recorded'}"]

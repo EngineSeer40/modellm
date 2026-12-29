@@ -1,5 +1,13 @@
 """One module per evaluator: VERSION, QUESTION, and evaluate(run) yielding (item, answer, reason).
 
-`run.record` is the run's result.json as plain data; `run.database` is a read-only connection to its
-database, or None if the run has none. Attach a module to a point in ../evaluators.yaml.
+Attach a module to a point in ../evaluators.yaml.
+
+`run.record` is the run's result.json as plain data. `run.database` is a read-only connection to its database, or
+None if the run has none. `run.case` is the case with its facts, or None if the run has no evaluation.json. An
+answer is a string, a number or a boolean; answer `can't tell` when the record lacks a field the check needs.
+`error` is reserved for a check that raised.
+
+Optional: a fourth value beside an answer, a dict naming the `agent` and `attempt` it is about; DATA_TYPE, the
+answers' Langfuse type when it isn't the Python type's (a word is never sent as NUMERIC or BOOLEAN); and KIND,
+who scores, "code" unless said otherwise, such as "judge".
 """
