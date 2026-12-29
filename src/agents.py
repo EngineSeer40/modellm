@@ -35,6 +35,7 @@ from .core.contracts import (
     registered_plot_templates,
 )
 from .modelling_validation import fact_sources
+from .setup import AGENT_BLOCKS, current_setup, replacement_tool
 from .visualisation import (
     accepted_result_plot_schema,
     plot_capabilities,
@@ -81,6 +82,33 @@ def checked_summary_schema(emit: Callable) -> type[ConceptualPlan]:
     return ConceptualPlan
 
 
+def _sent(agent: str, stable: dict, repair: dict | None = None, held: dict | None = None) -> list[dict]:
+    """The two parts of a message, without the blocks the setup leaves out and with those it adds."""
+    own = getattr(current_setup(), agent)
+    for block in own.add or ():
+        if block not in (held or {}):
+            raise ValueError(f"The run holds no {block} to add for the {agent}")
+        stable = {**stable, block: held[block]}
+    left_out = {key for block in own.leave_out or () for key in AGENT_BLOCKS[agent][block]}
+    return [{key: value for key, value in part.items() if key not in left_out}
+            for part in (stable, repair or {})]
+
+
+def _content(stable: dict, repair: dict) -> list[dict]:
+    """A part with nothing left in it isn't sent."""
+    blocks = split_stable_and_repair_context(stable, repair)
+    return [block for block, part in zip(blocks, (stable, repair)) if part]
+
+
+def _tools(agent: str, holder, today: list) -> list:
+    """Today's tools, without those the setup removes and with its replacements in their places."""
+    own = getattr(current_setup(), agent)
+    replaced = own.replace_tools or {}
+    return [replacement_tool(replaced[item.tool_name], item.tool_name, holder)
+            if item.tool_name in replaced else item
+            for item in today if item.tool_name not in (own.remove_tools or ())]
+
+
 def conceptual(
     request: str,
     profiles: dict,
@@ -102,12 +130,13 @@ def conceptual(
         "previous_plan_issues": [issue.model_dump() for issue in (feedback or [])],
         "previous_plan": previous.model_dump() if previous else None,
     }
+    stable, repair = _sent("modeller", stable, repair)
     prompt = (
-        split_stable_and_repair_context(stable, repair)
+        _content(stable, repair)
         if "conceptual_cache" in experiments
         else json.dumps({**stable, **repair}, default=str)
     )
-    system_prompt = CONCEPTUAL_MODEL + (
+    system_prompt = (current_setup().modeller.prompt or CONCEPTUAL_MODEL) + (
         CONCEPTUAL_REFERENCE_GUIDANCE if "conceptual_guidance" in experiments else ""
     )
     return invoke(
@@ -118,6 +147,7 @@ def conceptual(
         system_prompt,
         cost_experiments=experiments,
         trace_attributes=trace_attributes,
+        limits=current_setup().limits("modeller"),
     )
 
 
@@ -135,7 +165,8 @@ def implement(
     accepted = plan.model_dump(exclude={"summary"})
     for fact, entry in zip(plan.facts, accepted["facts"]):
         entry["source_datasets"] = fact_sources(plan, fact)
-    prompt = split_stable_and_repair_context(
+    prompt = _content(*_sent(
+        "dbt_engineer",
         {
             "plan": accepted,
             "profiles": profiles,
@@ -145,15 +176,16 @@ def implement(
             "previous_failure": failure,
             "previous_implementation": previous.model_dump() if previous else None,
         },
-    )
+    ))
     return invoke(
         prompt,
         DimensionalPlan,
         "generating dbt models",
         emit,
-        DIMENSIONAL_MODEL,
+        current_setup().dbt_engineer.prompt or DIMENSIONAL_MODEL,
         cost_experiments=cost_experiments,
         trace_attributes=trace_attributes,
+        limits=current_setup().limits("dbt_engineer"),
     )
 
 
@@ -167,6 +199,7 @@ def analyse(
     feedback: str = "",
     previous: AnalyticalPlan | None = None,
     *,
+    held: dict | None = None,
     cost_experiments: frozenset[str] | None = None,
     trace_attributes: Mapping[str, AttributeValue] | None = None,
 ) -> AnalyticalPlan:
@@ -188,7 +221,8 @@ def analyse(
                 ref for ref in field["definition"]["inputs"] if ref["model"] is not None
             ]
 
-    prompt = split_stable_and_repair_context(
+    prompt = _content(*_sent(
+        "analyst",
         {
             "request": request,
             "conceptual_plan": semantic_plan,
@@ -204,20 +238,23 @@ def analyse(
             "previous_analysis": previous.model_dump() if previous else None,
             "previous_acceptance_error": feedback,
         },
-    )
+        held,
+    ))
     result = invoke(
         prompt,
         checked_plan_schema(database, list(model_schemas), settings.max_charts),
         "analytical interpretation",
         emit,
-        ANALYSIS + (ANALYSIS_PREVIEW_GUIDANCE if small_previews else ""),
-        tools=[
+        (current_setup().analyst.prompt or ANALYSIS)
+        + (ANALYSIS_PREVIEW_GUIDANCE if small_previews else ""),
+        tools=_tools("analyst", db, [
             db.query_data_small_preview if small_previews else db.query_data,
             db.plot_guide,
-        ],
+        ]),
         cost_experiments=experiments,
         context_directory=database.parent / "context",
         trace_attributes=trace_attributes,
+        limits=current_setup().limits("analyst"),
     )
 
     return result
@@ -283,6 +320,7 @@ def plot(
     original_request: str,
     frame: pd.DataFrame,
     title: str | None = None,
+    held: dict | None = None,
     cost_experiments: frozenset[str] | None = None,
     trace_attributes: Mapping[str, AttributeValue] | None = None,
 ) -> PlottingPlan:
@@ -295,7 +333,8 @@ def plot(
         selection=selection,
     )
 
-    prompt = split_stable_and_repair_context(
+    prompt = _content(*_sent(
+        "plotter",
         {
             "available_plots": plot_descriptions(),
             "available_plot_arguments": plot_capabilities(),
@@ -323,7 +362,8 @@ def plot(
                 "profile_scope": "Full accepted result; rendering applies presentation_selection",
             },
         },
-    )
+        held,
+    ))
 
     return invoke(
         prompt,
@@ -332,12 +372,12 @@ def plot(
         ),
         "visualisation generation",
         emit,
-        PLOTTING,
-        tools=[
+        current_setup().plotter.prompt or PLOTTING,
+        tools=_tools("plotter", db, [
             db.category_counts,
             db.plot_guide,
-        ],
+        ]),
         cost_experiments=cost_experiments,
         trace_attributes=trace_attributes,
-        limits={"turns": 7},
+        limits=current_setup().limits("plotter"),
     )

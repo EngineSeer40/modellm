@@ -212,5 +212,7 @@ def render_inspect(state: RunState, *, saved=False):
             continue
         with st.expander(f"dbt {command} · passed"):
             st.code(item["output"], language=None)
-    st.download_button("Download run diagnostics · JSON", json.dumps(state, indent=2, default=str),
+    # The setup is for evaluation; visitors aren't shown it.
+    diagnostics = {key: value for key, value in state.items() if key not in ("setup", "setup_changes")}
+    st.download_button("Download run diagnostics · JSON", json.dumps(diagnostics, indent=2, default=str),
                        file_name=f"{state['run_id']}_diagnostics.json", mime="application/json")

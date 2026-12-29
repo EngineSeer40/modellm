@@ -104,6 +104,8 @@ def finish_workflow_trace(span: Span, state: RunState) -> None:
         output: dict[str, str | int] = {"status": state["status"], "chart_count": len(state.get("charts", []))}
         if state.get("error"):
             output["error"] = state["error"]
+        if stopped := state.get("stopped_by_check"):
+            output["stopped_by_check"] = f"{stopped['check']} at {stopped['point']}"
         span.set_attribute("langfuse.observation.output", json.dumps(output))
         span.set_attribute("langfuse.trace.metadata.cost_experiments",
                            json.dumps(state.get("cost_experiments", [])))

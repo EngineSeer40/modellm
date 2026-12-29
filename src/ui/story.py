@@ -81,7 +81,10 @@ def agent_groups(state: dict) -> list[dict]:
     groups = []
     for index, agent in enumerate(AGENTS):
         own = [e for e in events if _agent_index(e.get("stage")) == index
-               and (e.get("stage"), e.get("kind")) != ("dashboard completion", "failure")]
+               and (e.get("stage"), e.get("kind")) != ("dashboard completion", "failure")
+               # A part-run, or a run a check stopped, can end before the Plotter: its closing message is not
+               # the Plotter's work.
+               and (e.get("stage") != "dashboard completion" or not {"part_run", "stopped_by_check"} & state.keys())]
         times = [t for t in map(_time, own) if t]
         if not own:
             status = "pending"

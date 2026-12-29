@@ -1,6 +1,8 @@
 """Configured Strands invocation, preserving SDK conversations, caching and budgets."""
 
 import asyncio
+import hashlib
+import json
 import time
 import uuid
 from collections.abc import Callable, Mapping
@@ -14,6 +16,7 @@ from pydantic import BaseModel
 
 from .config import current_settings
 from .execution import current_budget
+from .setup import current_setup
 from .context_cost import COST_EXPERIMENT_STAGES, configured_cost_experiments, tool_result_offload_plugins
 
 T = TypeVar("T", bound=BaseModel)
@@ -24,8 +27,7 @@ class InvocationLimitError(RuntimeError):
 
 
 def configured_model_id(stage: str | None = None) -> str:
-    settings = current_settings()
-    return settings.plotting_model_id if stage == "visualisation generation" else settings.model_id
+    return current_setup().model_id(stage, current_settings())
 
 
 def automatic_tool_choice_model(model_class):
@@ -39,6 +41,16 @@ def automatic_tool_choice_model(model_class):
             async for event in super().stream(*args, tool_choice={"auto": {}}, **kwargs):
                 yield event
     return AutomaticToolChoiceModel
+
+
+def fingerprints(prompt, system_prompt: str, tools: dict, output_format: dict) -> dict[str, str]:
+    """One short hash for each thing a call sends, so that two runs can be shown to have sent the same."""
+    def digest(value) -> str:
+        text = value if isinstance(value, str) else json.dumps(value, default=str)
+        return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+    return {"first_message": digest(prompt), "system_prompt": digest(system_prompt), "tools": digest(tools),
+            "output_format": digest(output_format)}
 
 
 async def _invoke(
@@ -80,6 +92,7 @@ async def _invoke(
     } or stage == "conceptual modelling" and "conceptual_cache" in experiments) and (
         "anthropic" in model_id.lower() or "claude" in model_id.lower()
     )
+    first_message = prompt  # Fingerprinted without the cache marker, which says nothing to the model.
     if cache_enabled and isinstance(prompt, list):
         # Keep stable modelling evidence before changing repair feedback.
         prompt = [prompt[0], {"cachePoint": {"type": "default"}}, *prompt[1:]]
@@ -132,9 +145,13 @@ async def _invoke(
     if sonnet_5:
         emit(stage, "reasoning_status", "Sonnet 5/5.5 uses provider-default adaptive thinking; thinking tokens count toward output and cost",
              {"call_id": call_id})
+    output_format = StructuredOutputTool(schema).tool_spec
+    # What the agent ended up with, so that a plugin's tool counts too. A stand-in agent may have no registry.
+    registry = getattr(agent, "tool_registry", None)
+    offered = registry.get_all_tools_config() if registry else {}
     emit(stage, "contract_schema", "Recorded the output contract delivered to the model",
-         {"call_id": call_id, "tool_spec": StructuredOutputTool(schema).tool_spec,
-          "system_prompt": system_prompt})
+         {"call_id": call_id, "tool_spec": output_format, "system_prompt": system_prompt,
+          "fingerprints": fingerprints(first_message, system_prompt, offered, output_format)})
     final = None
     seen_tools = set()
     streamed = {"reasoning": "", "model_text": ""}

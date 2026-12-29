@@ -11,6 +11,7 @@ from pydantic import model_validator
 
 from .core.contracts import AcceptedAnalysisResult, AnalysisSpec, PlottingPlan, ResultFilter, validate_plot_template
 from .database import connect
+from .setup import current_setup
 
 
 PLOTLY_COLUMN_ARGUMENTS = {
@@ -365,7 +366,9 @@ def accepted_result_plot_schema(
     class AcceptedResultPlottingPlan(PlottingPlan):
         @model_validator(mode="after")
         def accepted_result_contract(self):
-            validate_plot_candidate(frame, self, result, exact_selection, title)
+            # With no retry the first proposal ends the conversation; the workflow's own check then skips it.
+            if current_setup().gate("chart_check") != "no_retry":
+                validate_plot_candidate(frame, self, result, exact_selection, title)
             return self
 
     return AcceptedResultPlottingPlan

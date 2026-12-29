@@ -3,6 +3,7 @@
 import json
 import re
 import shlex
+from functools import partial
 from pathlib import Path
 from textwrap import TextWrapper
 
@@ -11,8 +12,9 @@ from src.points import CHARTS, INTAKE, MODELS, PAGE, PLAN, POINTS, RESULTS
 from src.ui.progress import duration_label
 from src.ui.story import agent_groups, model_label
 
-from .scoring import (CODE, ERROR, PERSON, SCORES, load_evaluators, load_record, reached, read_case, read_scores,
-                      scores_path)
+from .scoring import (CODE, ERROR, EVALUATION, PERSON, SCORES, inherited, load_evaluators, load_record, reached,
+                      read_case, read_checks, read_scores, scores_path)
+from .setup_file import changed_things
 
 ROOT = Path(__file__).parents[1]
 # Where a run ID is looked up. The same run in two places is taken from the first.
@@ -55,23 +57,39 @@ def show(folder: Path, scores: Path = SCORES) -> str:
     record = load_record(folder)
     run_id = record["run_id"]
     found = read_scores(run_id, scores)
-    attached = {point for point, _, _ in load_evaluators()}
+    attached: dict[str, list] = {}
+    for point, name, module in load_evaluators():
+        attached.setdefault(point, []).append((name, point, module.VERSION))
     how_to_score = f"uv run --frozen python -m evaluation score {shlex.quote(str(folder))}"
 
-    lines = [f"Run {run_id}", f"Status: {record.get('status', 'not recorded')}"]
+    halted = record.get("stopped_by_check")
+    lines = [f"Run {run_id}", f"Status: {record.get('status', 'not recorded')}"
+             + (f", STOPPED by the check {halted['check']} at {halted['point']}" if halted else "")]
     lines += _safely(lambda: _case(folder, run_id, scores))
+    lines += _safely(lambda: _setup(folder, record))
+    lines += _safely(lambda: _part(record))
     lines += _safely(lambda: _wrap(f"Final message: {_final_message(record)}", after="  "))
     lines += ["", "Request"]
     lines += _safely(lambda: [line for paragraph in str(record.get("request") or "not recorded").splitlines()
                               for line in (_wrap(paragraph, "  ") or [""])])
 
-    stopped = next((point for point in POINTS if not reached(record, point)), PAGE)
+    stopped = next((point for point in POINTS if not reached(record, point) and not inherited(record, point)), PAGE)
+    part = record.get("part_run")
     for number, point in enumerate(POINTS, 1):
         lines += ["", f"{number}. {point}  (made by {MADE_BY[point]})"]
-        if reached(record, point):
+        if inherited(record, point):
+            lines += _wrap(f"Inherited from run {part['source']['run_id']}: not made or scored by this run.", "  ")
+        not_run = bool(part) and not inherited(record, point) and POINTS.index(point) > POINTS.index(part["stop"])
+        cut = bool(halted) and POINTS.index(point) > POINTS.index(halted["point"])
+        if inherited(record, point) or reached(record, point):
             lines += _safely(lambda: VIEWS[point](record))
+        elif cut:
+            lines.append(f"  Not run: the check {halted['check']} stopped the run at {halted['point']}.")
+        elif not_run:
+            lines.append(f"  Not run: this run was to stop after {part['stop']}.")
         else:
             lines.append("  Never reached by this run.")
+        lines += _safely(lambda: _checks(point, record))
         for said in SAID.get(point, ()):  # Also for a point never reached: its attempts may all have been rejected.
             lines += _safely(lambda: said(record))
         if record.get("status") == "failed" and point == stopped:
@@ -80,7 +98,7 @@ def show(folder: Path, scores: Path = SCORES) -> str:
         if own:
             lines += _safely(lambda: _scores(own))
         if point in attached and reached(record, point) and not any(score["source"] == CODE for score in own):
-            lines += ["  Not scored yet. To score this run:", f"    {how_to_score}"]
+            lines += _safely(lambda: _unscored(attached[point], read_checks(run_id, scores), how_to_score))
 
     elsewhere = [score for score in found if (score.get("metadata") or {}).get("point") not in POINTS]
     if elsewhere:
@@ -100,6 +118,14 @@ def show(folder: Path, scores: Path = SCORES) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _unscored(attached: list, checked: set, how_to_score: str) -> list[str]:
+    """Why a point has no score from a check: its checks haven't run, or ran and gave no answer."""
+    if checked.issuperset(attached):
+        names = ", ".join(name for name, _, _ in attached)
+        return _wrap(f"Scored: no answer from {names}, so there is no score here.", "  ", "  ")
+    return ["  Not scored yet. To score this run:", f"    {how_to_score}"]
+
+
 def _case(folder: Path, run_id: str, scores: Path) -> list[str]:
     case = read_case(folder)
     old = Path(scores) / f"{run_id}.case.json"  # Where the one run made before evaluation.json names its case.
@@ -107,6 +133,45 @@ def _case(folder: Path, run_id: str, scores: Path) -> list[str]:
         case = json.loads(old.read_text(encoding="utf-8"))
         case["name"] = case["case"]
     return [f"Case: {case['name']} (data {case['data_level']}, request {case['request_level']})"] if case else []
+
+
+def _setup(folder: Path, record: dict) -> list[str]:
+    version = record.get("code_version") or {}
+    if "setup_changes" not in record and not version:  # Made before there were setups.
+        return []
+    path = folder / EVALUATION
+    was = json.loads(path.read_text(encoding="utf-8"))["setup"] if path.is_file() else {}
+    name = was.get("name", "not named")
+    changed = changed_things({**record.get("setup_changes", {}), **version.get("lines", {})},
+                             was.get("tool_files") or {})
+    if not changed:
+        return _wrap(f"Setup: {name} (nothing differs from the default)", after="  ")
+    return [*_wrap(f"Setup: {name} (differs from the default)", after="  "),
+            *(line for thing, value in changed.items() for line in _wrap(f"{thing}: {value}", "  ", "  "))]
+
+
+def _part(record: dict) -> list[str]:
+    """For a run of part of the chain: its source, its stretch, what was allowed and what went wrong."""
+    part = record.get("part_run")
+    if not part:
+        return []
+    source = part["source"]
+    lines = _wrap(f"Part of the chain: from {part['start']} of run {source['run_id']}, to stop after "
+                  f"{part['stop']}. Cost, time and agents are this run's alone.", after="  ")
+    lines += _wrap(f"Source: {source['folder']}", "  ", "  ")
+    for name, why in part.get("allowed", {}).items():
+        lines += _wrap(f"ALLOWED {name}: {why}", "  ", "  ")
+    for edit in part.get("edits", []):
+        lines += _wrap(f"EDITED HANDOFF at {edit['at']}, in run {edit['run_id']}, so its scores are marked "
+                       f"[edited]. Reason: {edit['reason']}", "  ", "  ")
+        for change in edit["changes"]:
+            after = "removed" if change.get("removed") else json.dumps(change["after"])
+            lines += _wrap(f"{change['path']}: {json.dumps(change['before'])} -> {after}", "    ", "  ", 3)
+    for why in part.get("marked", []):
+        lines += _wrap(f"MARKED: {why}", "  ", "  ")
+    if "after" not in part["tables"]:
+        lines.append("  The tables handed over weren't checked after the run.")
+    return lines
 
 
 def _safely(view) -> list[str]:
@@ -337,9 +402,48 @@ def _unmet(record: dict) -> list[str]:
     return _said("Analyst, requested chart not met", unmet, "unmet charts")
 
 
-# What the agents said and had sent back, shown under the point it belongs to.
-SAID = {PLAN: (_modeller_rejected, _assumptions, _open_questions), MODELS: (_dbt_rejected, _explanation),
-        RESULTS: (_analyst_rejected, _warnings, _unmet)}
+def _gates(agent: str, speaker: str, record: dict) -> list[str]:
+    """What a switched gate let through or made final, of one agent's work."""
+    fired = []
+    for firing in record.get("gate_firings") or []:
+        if firing.get("agent") != agent or firing["gate"] == "check":
+            continue
+        # The requested-chart check holds nothing back once it is switched, in either state.
+        final = firing["state"] == "no_retry" and firing["gate"] != "requested_chart_check"
+        title = f" ({firing['title']})" if firing.get("title") else ""
+        text = (f"Gate {firing['gate']} ({firing['state']}) {'made final' if final else 'let through'}: {speaker}'s "
+                f"attempt {firing['attempt']}{title}. When on, it would have {firing['would_have']}. "
+                f"{_reason({'error': firing['reason']})}")
+        fired.append(_wrap(text, "  ", "    ", 3))
+    return _fit(fired, "gate firings", 9)
+
+
+def _checks(point: str, record: dict) -> list[str]:
+    """What the experiment's check at this point did. One that let the work through is only in the events."""
+    fired = []
+    for firing in record.get("gate_firings") or []:
+        if firing["gate"] != "check" or firing["point"] != point:
+            continue
+        action = firing["action"]
+        if action == "stop":
+            did = "stopped the run"
+        elif action == "failed":
+            did = "FAILED, so the work was neither passed nor rejected"
+        elif firing["retry_left"]:
+            did = "sent the work back"
+        else:
+            did = "sent the work back with no retry left, so the run failed"
+        attempt = f" (attempt {firing['attempt']})" if firing.get("attempt") else ""
+        fired.append(_wrap(f"Check {firing['check']} v{firing['version']}{attempt} {did}: {firing['reason']}",
+                           "  ", "    ", 3))
+    return _fit(fired, "check firings", 9)
+
+
+# What the agents said and had sent back, and what switched gates did, shown under the point it belongs to.
+SAID = {PLAN: (_modeller_rejected, partial(_gates, "modeller", "Modeller"), _assumptions, _open_questions),
+        MODELS: (_dbt_rejected, partial(_gates, "dbt_engineer", "dbt engineer"), _explanation),
+        RESULTS: (_analyst_rejected, partial(_gates, "analyst", "Analyst"), _warnings, _unmet),
+        CHARTS: (partial(_gates, "plotter", "Plotter"),)}
 
 
 def _scores(scores: list[dict]) -> list[str]:

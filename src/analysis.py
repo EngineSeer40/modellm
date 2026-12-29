@@ -18,6 +18,7 @@ from .core.contracts import (
     AnalysisSpec,
 )
 from .data import identifier
+from .setup import current_setup, report_gate
 from .sql_policy import POPULATION_CTE, validate_analysis_sql, validate_variant_sql
 from .telemetry import record_plot_check
 from .visualisation import describe_plot_views, plot_guidance
@@ -96,6 +97,7 @@ def checked_plan_schema(database: Path, model_names: list[str], max_charts: int 
             if objections >= MAX_PLOT_OBJECTIONS:
                 outcomes += ["skipped:objections_used"] * len(requested)
                 requested = []
+            state = current_setup().gate("requested_chart_check")
             messages = []
             for spec in requested:
                 try:
@@ -116,7 +118,10 @@ def checked_plan_schema(database: Path, model_names: list[str], max_charts: int 
             if not self._marked:
                 self._marked = True
                 record_plot_check(outcomes)
-            if messages:
+                # Not on: the plan goes through, and the objection is only recorded.
+                if messages and state != "on":
+                    report_gate("\n\n".join(messages))
+            if messages and state == "on":
                 objections += 1
                 raise ValueError("\n\n".join(messages))
             return self

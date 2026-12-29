@@ -8,7 +8,6 @@ The run itself stays on the caller's thread: Ctrl-C reaches it as it would witho
 their own event loop, and nothing on the other thread can start a run.
 """
 
-import hashlib
 import json
 import queue
 import re
@@ -24,8 +23,9 @@ from opentelemetry import context as otel_context
 from src import telemetry
 from src.core.contracts import CONTRACT_VERSION
 
-from .scoring import (CODE, EVALUATION, PERSON, load_record, make_id, make_score, read_scores, scores_path,
-                      write_json)
+from .scoring import (CODE, EVALUATION, PERSON, check_name, edit_mark, load_record, make_id, make_score, read_scores,
+                      scores_path, write_json)
+from .setup_file import changed_things
 
 DATASET = "factflow-cases"
 # Langfuse's limit for a value it passes down a trace. The runner doesn't check experiment values, so we keep to it.
@@ -99,7 +99,8 @@ def run_as_experiment(start, *, case: dict, name: str, metadata: dict, without,
             state = start()
         finally:
             otel_context.detach(token)
-        outcome.set_result({key: state[key] for key in ("run_id", "status", "error") if key in state})
+        outcome.set_result({key: state[key] for key in ("run_id", "status", "error", "stopped_by_check")
+                            if key in state})
         thread.join(FINISH_SECONDS)
         if thread.is_alive():
             return state, f"its runner had not finished after {FINISH_SECONDS} seconds"
@@ -119,8 +120,10 @@ def experiment_metadata(was: dict) -> dict[str, str]:
     setup = was["setup"]
     values = {
         "setup": setup["name"],
-        "setup_sha256": hashlib.sha256(json.dumps(setup, sort_keys=True).encode()).hexdigest()[:16],
+        "setup_sha256": setup["sha256"],
         **setup["models"],
+        **changed_things(setup["changes"], setup["tool_files"]),
+        **{f"checks.{point}.version": str(version) for point, version in setup.get("check_versions", {}).items()},
         "commit": was["commit"] or "unknown",
         "patch": "yes" if was["patch"] else "no",
         "contract_version": str(CONTRACT_VERSION),
@@ -232,7 +235,7 @@ def _keep_in_step(client, folder: Path, scores: Path, checked: set, wait: bool, 
     def dropped(score: dict) -> bool:
         """An answer of ours that its check, run just now, no longer gives. Nothing else is ever removed."""
         metadata = score.get("metadata") or {}
-        check = (score.get("name"), metadata.get("point"), str(metadata.get("version")))
+        check = (check_name(score), metadata.get("point"), str(metadata.get("version")))
         return local is not None and check in checks and score["id"] not in expected and _made_here(score, run_id)
 
     if delivered:
@@ -245,7 +248,7 @@ def _keep_in_step(client, folder: Path, scores: Path, checked: set, wait: bool, 
                 del server[identity]
 
     if readable:
-        local = _merge_people(run_id, scores, local, (server or {}).values(), observations)
+        local = _merge_people(run_id, scores, local, (server or {}).values(), observations, edit_mark(record))
     held = {**(server or {})}
     # What was just sent may not be readable yet; the local file has the newest words. Where a score sits is kept.
     for score in [*sent.values(), *(local or [])]:
@@ -362,7 +365,8 @@ def _made_here(score: dict, run_id: str) -> bool:
     return score.get("source") == CODE and metadata.get("run") == run_id and "scorer" in metadata
 
 
-def _merge_people(run_id: str, scores: Path, local: list[dict] | None, server, observations: list[dict]):
+def _merge_people(run_id: str, scores: Path, local: list[dict] | None, server, observations: list[dict],
+                  mark: dict):
     """A person's scores, added to the local file. One already there stays when Langfuse no longer returns it."""
     steps = {o["id"]: o for o in observations}
     people = {}
@@ -382,7 +386,7 @@ def _merge_people(run_id: str, scores: Path, local: list[dict] | None, server, o
         people[score["id"]] = {
             "id": score["id"], "name": score["name"], "value": score["value"], "dataType": score.get("dataType"),
             "comment": score.get("comment") or "", "source": PERSON, "timestamp": str(score.get("timestamp")),
-            "metadata": {**(score.get("metadata") or {}), **about}}
+            "metadata": {**(score.get("metadata") or {}), **about, **mark}}
     if not people:
         return local
     merged = [score for score in local or [] if score["id"] not in people] + list(people.values())

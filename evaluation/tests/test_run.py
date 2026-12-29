@@ -10,13 +10,15 @@ from pathlib import Path
 
 import boto3
 import langfuse
+from strands import tool
 import pytest
 import yaml
 
-from evaluation import running
+from evaluation import running, tracing
 from evaluation.__main__ import main
 from evaluation.case import load_case
 from evaluation.scoring import read_scores
+from evaluation.setup_file import load_setup, setup_record
 from src import agents, telemetry, workflow
 from src.config import ReleaseSettings, current_settings
 from src.context_cost import COST_EXPERIMENT_STAGES, configured_cost_experiments
@@ -26,6 +28,7 @@ from src.core.contracts import (
     ModelOutput, OutputKeyPair, PlottingPlan, QueryDefinition, SourceMatchPath)
 from src.database import connect
 from src.execution import current_budget
+from src.setup import Setup, current_setup
 from src.storage import cleanup_run_workspaces
 from src.workspace import RunWorkspace
 
@@ -129,9 +132,10 @@ def stand_ins(monkeypatch):
 
     def agent(stage, position, proposal):
         def call(*args, **kwargs):
-            seen.update(settings=current_settings(), experiments=configured_cost_experiments())
-            settings, emit = current_settings(), args[position]
-            model = settings.plotting_model_id if stage == "visualisation generation" else settings.model_id
+            setup, settings, emit = current_setup(), current_settings(), args[position]
+            seen.update(settings=settings, setup=setup,
+                        experiments=configured_cost_experiments(setup.cost_experiments))
+            model = setup.model_id(stage, settings)
             message = {"metadata": {"usage": {"inputTokens": 1000, "outputTokens": 1000}}}
             current_budget().before_model()
             current_budget().record_response(message, model, settings.region)
@@ -219,7 +223,9 @@ def test_a_paid_run_ends_with_six_points_a_score_for_each_result_and_the_cost(tm
     assert (setup["name"], setup["region"]) == ("default", record["release_settings"]["region"])
     assert setup["models"]["model_id"] == record["release_settings"]["model_id"]
     assert setup["limits"]["max_cost_usd"] == 0.75 and setup["limits"]["max_model_calls"] == 60
-    assert setup["cost_experiments"] == record["cost_experiments"]
+    assert setup["content"] == record["setup"] and setup["changes"] == record["setup_changes"] == {}
+    assert setup["content"]["cost_experiments"] == record["cost_experiments"]
+    assert "Setup: default (nothing differs from the default)\n" in text
     assert len(was["commit"]) == 40 and "git_error" not in was
     assert was["started_at_utc"] and NAME not in json.dumps(record)
 
@@ -386,3 +392,208 @@ def test_the_dry_run_shows_the_experiment_name_and_refuses_one_langfuse_would_no
         assert main(["run", NAME, "--paid", "--experiment", refused], scores, runs) == 1
         assert "1 to 200 characters" in capsys.readouterr().err
     assert list(tmp_path.iterdir()) == []
+
+
+PROMPT = "Plan the tables.\nKeep them few.\n"
+ANALYST_MODEL = "au.anthropic.claude-sonnet-5"
+TERSE = f"""
+agents:
+  modeller:
+    prompt: modeller.txt
+    retry_limit: 0
+  analyst:
+    model: {ANALYST_MODEL}
+    remove_tools: [plot_guide]
+    replace_tools:
+      query_data: evaluation.tests.test_run:other_query_data
+cost_experiments: [conceptual_cache]
+gates:
+  plan_check: record_only
+  analysis_acceptance: no_retry
+"""
+
+
+def other_query_data(holder):
+    @tool(name="query_data")
+    def query_data(sql: str) -> dict:
+        """Run one query."""
+        return holder.query_data(sql, 1)
+
+    return query_data
+
+
+def write_setups(folder: Path, **files: str) -> Path:
+    folder.mkdir(exist_ok=True)
+    for name, text in files.items():
+        (folder / f"{name}.yaml").write_text(text, encoding="utf-8")
+    return folder
+
+
+def test_a_setup_file_is_used_recorded_named_in_the_experiment_and_shown(tmp_path, stand_ins, monkeypatch, capsys):
+    setups = write_setups(tmp_path / "setups", terse=TERSE)
+    (setups / "modeller.txt").write_text(PROMPT, encoding="utf-8")
+    plan, dbt, analysis, chart = proposals()
+    plan.dimensions[0].source_datasets = ["absent"]
+    analysis.analyses[0].query.sql = "SELECT missing FROM main.dim_team"
+    agent = agents.conceptual
+
+    def bad_plan(*args, **kwargs):
+        agent(*args, **kwargs)
+        return plan
+
+    monkeypatch.setattr(agents, "conceptual", bad_plan)
+    real_analyse = agents.analyse
+
+    def bad_analysis(*args, **kwargs):
+        real_analyse(*args, **kwargs)
+        return analysis
+
+    monkeypatch.setattr(agents, "analyse", bad_analysis)
+    given = []
+    monkeypatch.setattr(running, "run_as_experiment",
+                        lambda start, *, metadata, **kwargs: (given.append(metadata), (start(), None))[1])
+    runs, scores = tmp_path / "runs", tmp_path / "scores"
+
+    assert main(["run", NAME, "--setup", "terse", "--paid"], scores, runs, setups=setups) == 1  # no_retry stops it.
+    text = capsys.readouterr().out
+    record = only_run(runs)
+    was = json.loads((runs / record["run_id"] / "evaluation.json").read_text())["setup"]
+
+    # The run got the setup, and the limits and the privacy are the run's own.
+    assert stand_ins["setup"].analyst.model == ANALYST_MODEL
+    assert stand_ins["experiments"] == frozenset({"conceptual_cache"})
+    assert stand_ins["settings"].max_cost_usd == 0.75 and os.environ["MODELLM_LANGFUSE_PUBLIC"] == "false"
+    [used] = [row for row in record["usage"]["agents"] if row["agent"] == "Analysis"]
+    assert used["models"] == ANALYST_MODEL
+
+    # evaluation.json: the name, the whole content, what differs, and the code of the replaced tool.
+    reference = "evaluation.tests.test_run:other_query_data"
+    code = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    assert (was["name"], was["tool_files"]) == ("terse", {reference: code})
+    assert was["content"] == record["setup"] and was["changes"] == record["setup_changes"]
+    assert was["content"]["agents"]["modeller"]["prompt"] == PROMPT
+    assert was["region"] == record["release_settings"]["region"] and was["limits"]["max_cost_usd"] == 0.75
+
+    # The metadata: one short value for each changed thing.
+    [metadata] = given
+    prompt = f"sha256 {hashlib.sha256(PROMPT.encode()).hexdigest()[:16]}, {len(PROMPT)} characters"
+    off = ", ".join(sorted(set(COST_EXPERIMENT_STAGES) - {"conceptual_cache"}))
+    changed = {
+        "modeller.retry_limit": "0", "modeller.prompt": prompt, "analyst.model": ANALYST_MODEL,
+        "analyst.remove_tools": "plot_guide",
+        "analyst.replace_tools.query_data": f"file sha256 {code[:16]}, {reference}",
+        "cost_experiments": f"off: {off}", "gates.plan_check": "record_only",
+        "gates.analysis_acceptance": "no_retry"}
+    assert {key: value for key, value in metadata.items() if "." in key or key == "cost_experiments"} == changed
+    assert (metadata["setup"], metadata["setup_sha256"]) == ("terse", was["sha256"])
+    assert all(len(value) <= tracing.MAX_VALUE for value in metadata.values())
+
+    # The view: the setup, and each switched gate at the point it belongs to.
+    assert main(["open", str(runs / record["run_id"])], scores) == 0
+    text = capsys.readouterr().out
+    words = " ".join(text.split())
+    assert "Setup: terse (differs from the default)" in text
+    assert all(f"{thing}: {value}" in words for thing, value in changed.items())
+    plan_part, rest = text.split("\n2. plan", 1)[1].split("\n3. models", 1)
+    results_part = rest.split("\n4. results", 1)[1].split("\n5. charts", 1)[0]
+    assert "Gate plan_check (record_only) let through: Modeller's attempt 1." in " ".join(plan_part.split())
+    assert ("Gate analysis_acceptance (no_retry) made final: Analyst's attempt 1. When on, it would have sent it "
+            "back.") in " ".join(results_part.split())
+    assert re.search(rf"Analyst .*{ANALYST_MODEL}\n", text.split("Cost and time")[1])
+
+
+def test_the_fingerprint_is_of_the_setup_alone(tmp_path, monkeypatch):
+    settings = ReleaseSettings()
+    setups = write_setups(
+        tmp_path / "setups", one="agents:\n  analyst: {turn_limit: 5, remove_tools: [plot_guide, query_data]}\n",
+        two="agents:\n  analyst:\n    remove_tools: [query_data, plot_guide]\n    turn_limit: 5\n",
+        other="agents:\n  analyst: {turn_limit: 6}\n")
+
+    def fingerprint(name, **more):
+        return setup_record(name, load_setup(name, setups), ReleaseSettings(**more))["sha256"]
+
+    assert fingerprint("one") == fingerprint("two", max_cost_usd=0.1, region="us-east-1") != fingerprint("other")
+    assert setup_record("default", load_setup("default"), settings)["changes"] == {} == load_setup("default").gates
+    assert load_setup("default") == Setup()
+
+    # It changes with the code of a replaced tool.
+    module = tmp_path / "their_tools.py"
+    code = Path(__file__).read_text().split("def other_query_data", 1)[1].split("\n\ndef write_setups")[0]
+    module.write_text(f"from strands import tool\n\ndef other_query_data{code}")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    write_setups(setups, tooled="agents: {analyst: {replace_tools: {query_data: 'their_tools:other_query_data'}}}\n")
+    before = fingerprint("tooled")
+    module.write_text(module.read_text() + "\n# Changed.\n")
+    assert fingerprint("tooled") != before
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    (None, "no file"),
+    ("agents: [", "not valid YAML"),
+    ("gates:\n  plan_check: on\n  plan_check: no_retry\n", "'plan_check' is given twice"),
+    ("agents:\n  analyst: {turn_limit: 3}\n  analyst: {turn_limit: 4}\n", "'analyst' is given twice"),
+    ("max_cost_usd: 5\n", "a setup can't change it"),
+    ("limits: {max_cost_usd: 5}\n", "Unknown setup field: limits"),
+    ("agents: {analyst: {max_model_calls: 500}}\n", "a setup can't change it"),
+    ("agents: {analyst: {turn_limit: 0}}\n", "at least 1"),
+    ("agents: {analyst: {prompt: absent.txt}}\n", "no file beside the setup: absent.txt"),
+    ("agents: {analyst: {prompt: absent}}\n", "no file beside the setup: absent"),
+    ("agents: {analyst: {prompt: ../secret.txt}}\n", "no file beside the setup"),
+    ("agents: {analyst: {prompt: empty.txt}}\n", "must be text that isn't empty"),
+    ("agents: {analyst: {model: au.no-such-model}}\n", "has no price"),
+    ("agents: {analyst: {model: mistral.mistral-large-3-675b-instruct}}\n", "has no price in us-east-1"),
+    ("agents: {analyst: {model: au.anthropic.claude-sonnet-5}}\n", "can't be called from us-east-1"),
+    ("agents: {analyst: {replace_tools: {query_data: 'no_such_module:f'}}}\n", "ModuleNotFoundError")])
+def test_a_setup_that_cannot_run_is_refused_before_anything(tmp_path, monkeypatch, capsys, text, expected):
+    monkeypatch.setattr(running, "run", forbidden)
+    monkeypatch.setattr(running, "configure_langfuse", forbidden)
+    monkeypatch.setattr(langfuse, "Langfuse", forbidden)
+    if "us-east-1" in expected:
+        monkeypatch.setenv("AWS_REGION", "us-east-1")
+        monkeypatch.setenv("MODELLM_BEDROCK_MODEL_ID", "us.anthropic.claude-sonnet-5")
+        monkeypatch.setenv("MODELLM_PLOTTING_MODEL_ID", "us.anthropic.claude-sonnet-5")
+    setups = write_setups(tmp_path / "setups", **({} if text is None else {"bad": text}))
+    (setups / "empty.txt").write_text("")
+    (tmp_path / "secret.txt").write_text("not beside the setup")
+    before = sorted(tmp_path.rglob("*"))
+
+    for paid_or_not in ([], ["--paid"]):
+        assert main(["run", NAME, "--setup", "bad", *paid_or_not], tmp_path / "scores", tmp_path / "runs",
+                    setups=setups) == 1
+        out = capsys.readouterr()
+        assert expected in out.err and out.out == ""
+    assert sorted(tmp_path.rglob("*")) == before
+
+
+def test_the_dry_run_shows_the_setup_and_each_agents_model(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(running, "run", forbidden)
+    monkeypatch.setattr(running, "configure_langfuse", forbidden)
+    setups = write_setups(tmp_path / "setups", other=f"agents: {{dbt_engineer: {{model: {ANALYST_MODEL}}}}}\n")
+
+    assert main(["run", NAME, "--setup", "other"], tmp_path / "scores", tmp_path / "runs", setups=setups) == 0
+    text = capsys.readouterr().out
+    default = ReleaseSettings().model_id
+    assert f"Setup: other (differs from the default)\n  dbt_engineer.model: {ANALYST_MODEL}\n" in text
+    assert f"Modeller: {default}\n  dbt engineer: {ANALYST_MODEL}\n  Analyst: {default}\n  Plotter: " in text
+    assert f"  uv run --frozen --env-file .env python -m evaluation run {NAME} --paid --setup other\n" in text
+    assert not (tmp_path / "runs").exists()
+
+
+def test_a_run_made_before_setups_still_opens_scores_and_sends(tmp_path, stand_ins, capsys):
+    runs, scores = tmp_path / "runs", tmp_path / "scores"
+    assert main(["run", NAME, "--paid"], scores, runs) == 0
+    record = only_run(runs)
+    folder = runs / record["run_id"]
+    for name in ("setup", "setup_changes"):
+        del record[name]
+    (folder / "result.json").write_text(json.dumps(record))
+    was = json.loads((folder / "evaluation.json").read_text())
+    was["setup"] = {"name": "default", "models": was["setup"]["models"], "cost_experiments": []}
+    (folder / "evaluation.json").write_text(json.dumps(was))
+    capsys.readouterr()
+
+    assert main(["score", str(folder)], scores) == 0
+    assert "Langfuse is off" in capsys.readouterr().out
+    assert main(["open", str(folder)], scores) == 0
+    text = capsys.readouterr().out
+    assert "Setup:" not in text and "can't be shown" not in text and f"Case: {NAME}" in text

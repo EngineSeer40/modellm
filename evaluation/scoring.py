@@ -36,6 +36,9 @@ LONGEST = 500  # Characters Langfuse keeps of text. Anything longer is kept whol
 # The most that a metadata value naming a method may be. Langfuse cuts observation metadata at 200 characters; for a
 # score's metadata no limit is documented, so this is the careful choice and not a known one.
 LONGEST_METADATA = 200
+# Ends the name of every score of a run made from an edited handoff, so that no list, chart or average by name
+# takes it for an ordinary one. Its metadata says which edit.
+EDITED = " [edited]"
 
 
 @dataclass
@@ -72,18 +75,49 @@ def open_run(folder: Path):
     if not path.is_file():
         yield Run(record, None, case)
         return
+    with read_database(path) as database:
+        yield Run(record, database, case)
+
+
+@contextmanager
+def read_database(path: Path):
+    """A run's database, read only and with nothing written beside it."""
     with tempfile.TemporaryDirectory() as temporary:
         config = {"enable_external_access": False, "autoload_known_extensions": False,
                   "autoinstall_known_extensions": False, "allow_unsigned_extensions": False,
                   "temp_directory": temporary, "lock_configuration": True}
         with duckdb.connect(str(path), read_only=True, config=config) as database:
-            yield Run(record, database, case)
+            yield database
+
+
+def inherited(record: dict, point: str) -> bool:
+    """Whether a part-run took what crossed here from an earlier run, and so didn't make it."""
+    part = record.get("part_run")
+    return bool(part) and POINTS.index(point) <= POINTS.index(part["start"])
 
 
 def reached(record: dict, point: str) -> bool:
+    """Whether this run itself produced what crosses at the point."""
+    stopped = record.get("stopped_by_check")
+    if stopped and POINTS.index(point) > POINTS.index(stopped["point"]):
+        return False
+    part = record.get("part_run")
+    if part and not POINTS.index(part["start"]) < POINTS.index(point) <= POINTS.index(part["stop"]):
+        return False
     value = record.get(REACHED[point])
     # A run can reach `charts` with every chart skipped.
     return value is not None and (point == CHARTS or bool(value))
+
+
+def edit_mark(record: dict) -> dict:
+    """What every score of a run that rests on an edited handoff says in its metadata; nothing for other runs."""
+    edits = (record.get("part_run") or {}).get("edits")
+    return {"edited": ", ".join(edit["sha256"] for edit in edits)} if edits else {}
+
+
+def check_name(score: dict) -> str:
+    """The name of the check that gave a score."""
+    return (score.get("name") or "").removesuffix(EDITED)
 
 
 def load_sources(path: Path = SOURCES) -> dict[str, dict]:
@@ -164,6 +198,16 @@ def read_scores(run_id: str, scores: Path = SCORES) -> list[dict]:
     return [score for score in stored if "id" in score]
 
 
+def checks_path(run_id: str, scores: Path = SCORES) -> Path:
+    return scores_path(run_id, scores).with_suffix(".checks.json")
+
+
+def read_checks(run_id: str, scores: Path = SCORES) -> set[tuple[str, str, int]]:
+    """Each check, as (name, point, version), that has run to its end on this run."""
+    path = checks_path(run_id, scores)
+    return {tuple(check) for check in json.loads(path.read_text(encoding="utf-8"))} if path.is_file() else set()
+
+
 def score(folder: Path, scores: Path = SCORES, config: Path = CONFIG,
           checked: set | None = None) -> tuple[list[dict], list[str], Path | None]:
     """Run the attached evaluators. Returns the new scores, the points never reached, and the score file.
@@ -172,6 +216,7 @@ def score(folder: Path, scores: Path = SCORES, config: Path = CONFIG,
     """
     record = load_record(folder)
     run_id = record["run_id"]
+    mark = edit_mark(record)
     kept, new, unreached, ran = read_scores(run_id, scores), [], [], False
     succeeded = set()
     before = kept
@@ -205,13 +250,13 @@ def score(folder: Path, scores: Path = SCORES, config: Path = CONFIG,
                     answers[identity] = make_score(
                         identity, name, value, declared or data_type_of(value), reason,
                         run=run_id, point=point, item=item, question=module.QUESTION, version=module.VERSION,
-                        scorer=getattr(module, "KIND", "code"), **about_method, **about)
+                        scorer=getattr(module, "KIND", "code"), **about_method, **about, **mark)
         except Exception as error:
             # Earlier answers stay as they were. Only this check's earlier error is replaced.
             identity = make_id([ERROR, run_id, name, module.VERSION, point])
             failed = make_score(identity, name, ERROR, "CATEGORICAL", f"{type(error).__name__}: {error}",
                             run=run_id, point=point, item=None, question=module.QUESTION, version=module.VERSION,
-                            scorer=getattr(module, "KIND", "code"), **about_method)
+                            scorer=getattr(module, "KIND", "code"), **about_method, **mark)
             failed["declaration"] = method
             kept = [s for s in kept if s["id"] != identity] + [failed]
             new.append(failed)
@@ -228,6 +273,8 @@ def score(folder: Path, scores: Path = SCORES, config: Path = CONFIG,
     path = scores_path(run_id, scores)
     if ran:
         write_json(path, kept)
+        # A check that gave no answer leaves no score: without this, it couldn't be told from one not yet run.
+        write_json(checks_path(run_id, scores), sorted({*read_checks(run_id, scores), *succeeded}))
     if checked is not None:  # Only now that they are saved.
         checked.update(succeeded)
     return new, unreached, path if path.is_file() else None
@@ -241,7 +288,7 @@ def answer_key(run_id: str, name: str, version: int, point: str, item, about: di
 def without_check(kept: list[dict], name: str, point: str, version: int) -> list[dict]:
     """The stored scores but this check's at this point and version, which give way to what it says now."""
     check = (CODE, name, point, version)
-    return [s for s in kept if (s["source"], s["name"], (s.get("metadata") or {}).get("point"),
+    return [s for s in kept if (s["source"], check_name(s), (s.get("metadata") or {}).get("point"),
                                 (s.get("metadata") or {}).get("version")) != check]
 
 
@@ -267,6 +314,8 @@ def make_score(identity: str, name: str, value, data_type: str, reason: str, **m
     short = {key: text[:LONGEST - 3] + "..." if isinstance(text, str) and len(text) > LONGEST else text
              for key, text in whole.items()}
     metadata |= {key: text for key, text in whole.items() if short[key] != text}
+    if metadata.get("edited"):
+        name += EDITED
     return {"id": identity, "name": name, "value": short["value"], "dataType": data_type,
             "comment": short["comment"], "source": CODE,
             "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"), "metadata": metadata}

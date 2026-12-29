@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from src.config import DEFAULT_MODEL, DEFAULT_PLOTTING_MODEL, ReleaseSettings, boolean
-from src.context_cost import configured_cost_experiments
+from src.setup import STAGE_AGENTS, Setup
 from src.telemetry import configure_langfuse, flush_telemetry
 from src.ui.saved_run import load_saved_run
 from src.ui.static_demo import single_file
@@ -23,12 +23,15 @@ from src.workflow import run
 from src.workspace import RunWorkspace, atomic_json, validate_submission
 
 from .case import load_case
+from .code_version import exported
 from .scoring import EVALUATION, score
+from .setup_file import DEFAULT, SETUPS, acting_checks, changed_things, load_code, load_setup, setup_record
 from .show import show
 from .tracing import DATASET, MAX_VALUE, experiment_metadata, keep_in_step, run_as_experiment
 
 RUNS = Path(__file__).parent / "runs"
 REPO = Path(__file__).parents[1]
+NAMES = {"modeller": "Modeller", "dbt_engineer": "dbt engineer", "analyst": "Analyst", "plotter": "Plotter"}
 ESTIMATE = "about USD 0.22 for the call centre case (measured once, 28 December 2026)"
 # These replace whatever the environment says. --max-cost can only lower the first.
 MAX_COST_USD = 0.75
@@ -55,71 +58,118 @@ class StartOnce:
         return self.start()
 
 
-def run_case(name: str, *, paid: bool, max_cost: float, runs: Path, scores: Path, experiment: str | None = None,
-             dataset: str = DATASET) -> int:
-    if not 0 < max_cost <= MAX_COST_USD:  # Also here, for a caller that isn't the command line.
-        raise ValueError(f"The cost limit must be above 0 and at most {MAX_COST_USD}, not {max_cost}")
-    if experiment is not None and not (experiment.strip() and len(experiment) <= MAX_VALUE):
-        raise ValueError(f"The experiment name must have 1 to {MAX_VALUE} characters")
-    case = load_case(name)
-    runs = Path(runs).resolve()
-    # Built here, not with from_env, so that only the region and the models come from the environment.
+def run_settings(runs: Path, max_cost: float) -> ReleaseSettings:
+    """The settings of an evaluation run. Only the region and the models come from the environment."""
+    # Built here, not with from_env, for that reason.
     settings = ReleaseSettings(
         region=os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION", "ap-southeast-2"),
         model_id=os.environ.get("MODELLM_BEDROCK_MODEL_ID") or DEFAULT_MODEL,
         plotting_model_id=os.environ.get("MODELLM_PLOTTING_MODEL_ID") or DEFAULT_PLOTTING_MODEL,
         runs_root=str(runs), max_cost_usd=max_cost, **LIMITS)
     settings.validate()
-    validate_submission([(path.name, path.read_bytes()) for path in case.files], case.request, settings)
-    _describe(case, settings, runs, experiment)
-    if paid is not True:
-        lower = "" if max_cost == MAX_COST_USD else f" --max-cost {max_cost}"
-        named = "" if experiment is None else f" --experiment {shlex.quote(experiment)}"
-        print("\nNothing has been run. To run it for real, which costs money, add --paid:\n"
-              f"  uv run --frozen --env-file .env python -m evaluation run {name} --paid{lower}{named}")
-        return 0
+    return settings
 
-    # The app's default set-up and a private trace, for this process only.
+
+def check_options(max_cost: float, experiment: str | None) -> None:
+    """Also here, for a caller that isn't the command line."""
+    if not 0 < max_cost <= MAX_COST_USD:
+        raise ValueError(f"The cost limit must be above 0 and at most {MAX_COST_USD}, not {max_cost}")
+    if experiment is not None and not (experiment.strip() and len(experiment) <= MAX_VALUE):
+        raise ValueError(f"The experiment name must have 1 to {MAX_VALUE} characters")
+
+
+def private_tracing() -> None:
+    """The app's default set-up and a private trace, for this process only."""
     os.environ.pop("MODELLM_COST_EXPERIMENTS", None)
     os.environ["MODELLM_LANGFUSE_PUBLIC"] = "false"
     configure_langfuse()
+
+
+def run_case(name: str, *, paid: bool, max_cost: float, runs: Path, scores: Path, experiment: str | None = None,
+             dataset: str = DATASET, setup_name: str | None = None, setups: Path = SETUPS) -> int:
+    check_options(max_cost, experiment)
+    case = load_case(name)
+    runs = Path(runs).resolve()
+    settings = run_settings(runs, max_cost)
+    validate_submission([(path.name, path.read_bytes()) for path in case.files], case.request, settings)
+    chosen = DEFAULT if setup_name is None else setup_name
+    setup = load_setup(chosen, setups)
+    setup.check_prices(settings.region)
+    setup.check_regions(settings.region)
+    used = setup_record(chosen, setup, settings)
+    with exported(load_code(chosen, setups), setups) as version:
+        if version:
+            used = version.mark(used)
+            version.check(settings, used, case={"name": case.name, "facts": case.facts})
+        return _run_case(case, settings, runs, scores, experiment, dataset, setup_name, setup, used, version,
+                         paid=paid, max_cost=max_cost)
+
+
+def _run_case(case, settings, runs, scores, experiment, dataset, setup_name, setup, used, version, *, paid,
+              max_cost) -> int:
+    name = case.name
+    _describe(case, settings, runs, experiment, setup, used)
+    if paid is not True:
+        lower = "" if max_cost == MAX_COST_USD else f" --max-cost {max_cost}"
+        named = "" if experiment is None else f" --experiment {shlex.quote(experiment)}"
+        with_setup = "" if setup_name is None else f" --setup {shlex.quote(setup_name)}"
+        print("\nNothing has been run. To run it for real, which costs money, add --paid:\n"
+              f"  uv run --frozen --env-file .env python -m evaluation run {name} --paid{with_setup}{lower}{named}")
+        return 0
+
+    private_tracing()
     try:
         workspace = RunWorkspace.create(runs)
         experiment = experiment or f"{case.name} {workspace.run_id}"
         # The run's record names no case, and this is written first so an interrupted run can be traced.
-        was = _record_run(workspace.run_dir, case, settings, experiment)
+        was = _record_run(workspace.run_dir, case, settings, experiment, used, version)
         print(f"\nRunning {workspace.run_id}", flush=True)
 
-        def without(reason: str) -> None:
-            atomic_json(workspace.run_dir / EVALUATION, {**was, "experiment": None})
-            with suppress(OSError):
-                print(f"  No Langfuse experiment for this run: {reason}", flush=True)
+        def begin():
+            if version:
+                return version.run(settings, used, workspace, case.request, files=case.files, case=was["case"])
+            return run(list(case.files), case.request, runs, workspace=workspace, settings=settings, setup=setup,
+                       on_event=progress(time.monotonic()), checks=acting_checks(setup, was["case"]))
 
-        start = StartOnce(lambda: run(list(case.files), case.request, runs, workspace=workspace, settings=settings,
-                                      on_event=_progress(time.monotonic())))
-        state, runner_problem = run_as_experiment(start, case=was["case"], name=experiment, dataset=dataset,
-                                                  metadata=experiment_metadata(was), without=without)
+        state, runner_problem = experiment_run(
+            workspace.run_dir, was, experiment_metadata(was), dataset, begin)
     finally:
         flush_telemetry()
+    return report(workspace.run_dir, scores, state, runner_problem)
 
+
+def experiment_run(folder: Path, was: dict, metadata: dict, dataset: str, start) -> tuple[dict, str | None]:
+    """Call `start` once, as an experiment over the case's dataset item if one can be made."""
+
+    def without(reason: str) -> None:
+        atomic_json(folder / EVALUATION, {**was, "experiment": None})
+        with suppress(OSError):
+            print(f"  No Langfuse experiment for this run: {reason}", flush=True)
+
+    return run_as_experiment(StartOnce(start), case=was["case"], name=was["experiment"], dataset=dataset,
+                             metadata=metadata, without=without)
+
+
+def report(folder: Path, scores: Path, state: dict, runner_problem: str | None) -> int:
+    """After the run: save its page, score it, show it and bring Langfuse up to date. Returns the exit code."""
     problems = []
     if runner_problem:
         problems.append("Langfuse may not show this run as an experiment. It was not run again. "
                         f"{runner_problem}")
-    if page_problem := _save_page(workspace.run_dir):
+    if page_problem := _save_page(folder):
         problems.append(page_problem)
     checked = set()
     try:
-        score(workspace.run_dir, scores, checked=checked)
+        score(folder, scores, checked=checked)
     except Exception as error:
         problems.append(f"Scoring failed, so this run may have no scores: {type(error).__name__}: {error}")
     print()
-    print(show(workspace.run_dir, scores), end="")
+    print(show(folder, scores), end="")
     for problem in problems:
         print(f"\n{problem}")
     # After the results are shown, because this can wait for Langfuse to have the whole trace.
     print()
-    for line in keep_in_step(workspace.run_dir, scores, checked=checked, wait=True):
+    for line in keep_in_step(folder, scores, checked=checked, wait=True):
         print(line)
     return 0 if state["status"] == "complete" else 1
 
@@ -136,32 +186,51 @@ def _save_page(folder: Path) -> str | None:
     return None
 
 
-def _record_run(folder: Path, case, settings: ReleaseSettings, experiment: str) -> dict:
+def _record_run(folder: Path, case, settings: ReleaseSettings, experiment: str, used: dict,
+                version=None) -> dict:
     """What the run was: the case in full, the set-up and the code. No agent is given this file."""
+    return write_evaluation(folder, {
+        "name": case.name,
+        "files": [{"name": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                  for path in case.files],
+        "request": case.request, "data_level": case.data_level, "request_level": case.request_level,
+        "strains": case.strains, "set": case.set, "why": case.why, "facts": case.facts,
+    }, settings, experiment, used, version)
+
+
+def write_evaluation(folder: Path, case: dict | None, settings: ReleaseSettings, experiment: str | None,
+                     used: dict, version=None, **more) -> dict:
+    """Write the run's evaluation.json and return what it holds.
+
+    `commit` and code.patch are always those of the product code that ran. For another version of it, today's
+    code, which recorded and scored the run, is under `evaluation_code`, with evaluation.patch.
+    """
+    if version:
+        if version.patch is not None:
+            (folder / "code.patch").write_bytes(version.patch)
+        code = {"commit": version.commit, "patch": None if version.patch is None else "code.patch", "untracked": [],
+                "evaluation_code": code_state(folder, patch_name="evaluation.patch")}
+    else:
+        code = code_state(folder)
     was = {
         "experiment": experiment,
-        "case": {
-            "name": case.name,
-            "files": [{"name": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
-                      for path in case.files],
-            "request": case.request, "data_level": case.data_level, "request_level": case.request_level,
-            "strains": case.strains, "set": case.set, "why": case.why, "facts": case.facts,
-        },
+        "case": case,
         "setup": {
-            "name": "default",
+            **used,
+            # The app's own models, which the setup is compared with; the ones used are in "content".
             "models": {"model_id": settings.model_id, "plotting_model_id": settings.plotting_model_id},
             "region": settings.region,
             "limits": {name: getattr(settings, name) for name in ("max_cost_usd", *LIMITS)},
-            "cost_experiments": sorted(configured_cost_experiments()),
         },
-        **code_state(folder),
+        **more,
+        **code,
         "started_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
     atomic_json(folder / EVALUATION, was)
     return was
 
 
-def code_state(folder: Path, repo: Path = REPO) -> dict:
+def code_state(folder: Path, repo: Path = REPO, patch_name: str = "code.patch") -> dict:
     """The commit, and code.patch in `folder` when the code differs from it.
 
     Git works on a copy of the index, so the user's own is never written.
@@ -186,8 +255,8 @@ def code_state(folder: Path, repo: Path = REPO) -> dict:
             patch = git("-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "diff", "--binary",
                         "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "HEAD", env=own)
             if patch:
-                (folder / "code.patch").write_bytes(patch)
-                state["patch"] = "code.patch"
+                (folder / patch_name).write_bytes(patch)
+                state["patch"] = patch_name
     except (OSError, subprocess.SubprocessError) as error:
         detail = (getattr(error, "stderr", None) or b"").decode(errors="replace").strip()
         state["git_error"] = f"{type(error).__name__}: {error} {detail}".strip()
@@ -196,26 +265,36 @@ def code_state(folder: Path, repo: Path = REPO) -> dict:
     return state
 
 
-def _describe(case, settings: ReleaseSettings, runs: Path, experiment: str | None) -> None:
-    mib = 1024**2
+def _describe(case, settings: ReleaseSettings, runs: Path, experiment: str | None, setup: Setup, used: dict) -> None:
+    changed = changed_things(used["changes"], used["tool_files"])
+    differs = "".join(f"\n  {name}: {value}" for name, value in changed.items())
+    models = "".join(f"\n  {NAMES[agent]}: {setup.model_id(stage, settings)}" for stage, agent in STAGE_AGENTS.items())
     print(f"""Case: {case.name} (data {case.data_level}, request {case.request_level})
 Files: {', '.join(path.name for path in case.files)}
 Request: {case.request}
-Models (region {settings.region}):
-  Modeller, dbt engineer, Analyst: {settings.model_id}
-  Plotter: {settings.plotting_model_id}
-Limits:
+Setup: {used["name"]} ({"differs" if changed else "nothing differs"} from the default){differs}
+Models (region {settings.region}):{models}
+{limits_text(settings)}
+Estimated cost: {ESTIMATE}
+Run goes to: {runs}/<new run ID>
+Experiment: {experiment or f'{case.name} <new run ID>'}
+{trace_text()}""")
+
+
+def limits_text(settings: ReleaseSettings) -> str:
+    mib = 1024**2
+    return f"""Limits:
   cost USD {settings.max_cost_usd} (no model call starts once the reported cost reaches this)
   {settings.run_seconds} seconds, {settings.max_model_calls} model calls, \
 {settings.max_output_tokens} output tokens a call, {settings.max_analyses} analyses, {settings.max_charts} charts
   uploads: {settings.max_file_bytes // mib} MiB a file, {settings.max_upload_bytes // mib} MiB in all, \
 {settings.max_prompt_chars} request characters
   sources: {settings.max_source_rows} rows, {settings.max_source_columns} columns, \
-{settings.max_profile_chars} profile characters
-Estimated cost: {ESTIMATE}
-Run goes to: {runs}/<new run ID>
-Experiment: {experiment or f'{case.name} <new run ID>'}
-Trace: {'private, sent to Langfuse' if _traced() else 'off'}""")
+{settings.max_profile_chars} profile characters"""
+
+
+def trace_text() -> str:
+    return f"Trace: {'private, sent to Langfuse' if _traced() else 'off'}"
 
 
 def _traced() -> bool:
@@ -228,7 +307,7 @@ def _traced() -> bool:
         "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL"))
 
 
-def _progress(started: float):
+def progress(started: float):
     def on_event(event: dict) -> None:
         if event["kind"] == "start":
             # A closed terminal or pipe must not fail a run that has been paid for.

@@ -1,0 +1,3945 @@
+{
+ "modeller": {
+  "model": {
+   "model_id": "au.anthropic.claude-sonnet-4-6",
+   "temperature": 0.1,
+   "boto_client_config": {
+    "read_timeout": 3600,
+    "connect_timeout": 10,
+    "retries": null
+   },
+   "region_name": "ap-southeast-2",
+   "use_native_token_count": false,
+   "cache_config": {
+    "strategy": "auto",
+    "system_prompt_ttl": true,
+    "tools_ttl": true
+   }
+  },
+  "system_prompt": {
+   "sent_as_lines": [
+    "",
+    "You are a Kimball dimensional modeller. Return the requested structured ConceptualPlan.",
+    "",
+    "## Modelling objective",
+    "",
+    "Identify business processes supported by measurable source events, declare the lowest supported atomic fact grain, then choose measures valid at that grain and descriptive dimensions.",
+    "Model reusable source-supported business structure. Preserve source events, entities and attributes required for downstream analysis.",
+    "Do not invent business meaning or assert slowly changing history without source evidence.",
+    "",
+    "## Fact and dimension design",
+    "",
+    "Prefer a small connected star for one process. Add another process only when it has its own supported fact; never list a process that only describes a dimension.",
+    "Do not add an order-level summary fact when its measures can be calculated from an atomic order-line fact.",
+    "Add date or status dimensions only when they provide useful descriptive context beyond the fact's own date/status fields; otherwise keep those fields on the fact.",
+    "Every dimension must connect to a fact. Keep genuinely distinct grains or processes in separate facts and reuse conformed dimensions.",
+    "Completeness is subordinate to grain and relationship correctness; do not force uncertain records into a relationship merely to maximise coverage.",
+    "",
+    "## Evidence, keys and relationships",
+    "",
+    "Infer candidate keys and relationships only where supported by the supplied evidence.",
+    "In source profiles, `unique` means every row has a distinct non-null value; `unique_non_null` means the column has values and none repeats once nulls are set aside, so nulls alone are not duplicates. Neither establishes uniqueness after transformations or across composite keys. `examples` holds every filled-in value when `examples_complete` is true; otherwise it is a sample, and a value missing from it may still be in the column.",
+    "Do not infer source coverage, exclusivity, uniqueness or relationship cardinality from naming, null patterns or the existence of a match path. A valid match path does not imply a unique match; do not invent tie-breaking or deduplication where the evidence does not support it.",
+    "Record an assumption or unresolved question only when the uncertainty changes a modelling decision or materially constrains safe use of the built model. State the affected model or field and the practical consequence. Do not catalogue hypothetical enrichment, speculate about causes of known coverage gaps, or repeat limitations already represented in grain, field semantics, relationships or unmatched handling.",
+    "Use assumptions for interpretations the model must choose. Use `unresolved_questions` only for material uncertainties the supplied evidence cannot settle. Neither is a downstream investigation checklist; use empty lists when none are required.",
+    "",
+    "",
+    "## Conceptual versus analytical responsibility",
+    "",
+    "Rules supplied solely by the current analytical request—including cohorts, inactivity thresholds, observation cutoffs, rate denominators and requested reporting grains—belong to Analysis and must not be materialised in conceptual facts or dimensions.",
+    "A derived fact is appropriate only where the derived business process or state is independently supported by the source evidence and does not depend on rules introduced by the current request.",
+    "Describing a request-specific derivation as reusable is not sufficient justification.",
+    "Request-specific metric definitions and analytical choices belong to Analysis when the conceptual model already preserves the source evidence needed to make them. Do not repeat those choices or their unresolved definitions in Conceptual assumptions or `unresolved_questions`. Retain only source-semantic uncertainty that materially limits how Analysis can safely use the built model.",
+    "",
+    "## Planned outputs and source references",
+    "",
+    "For every planned output, declare source input fields as exact dataset/column pairs from the supplied profiles.",
+    "Describe derived fields separately; do not put descriptive prose where a source reference belongs.",
+    "Source column names are opaque and may contain spaces or punctuation.",
+    "Declare every output once in `output_fields`; attach measure metadata to that field. Keys and relationships reference these output names.",
+    "",
+    "## Field definitions",
+    "",
+    "Each definition uses `kind`, `inputs`, `explanation` and `value`.",
+    "",
+    "* `copy` has exactly one input.",
+    "* `derive` names its actual inputs.",
+    "* `constant` has an explicit value and no inputs.",
+    "* `generate` has no field inputs.",
+    "",
+    "Use `explanation` for transformation intent, constant purpose or generation intent; dbt writes the SQL.",
+    "Make each output `description` sufficient to use the built field safely: include its business meaning, relevant units, time/state interpretation and material transformation effects (such as sign, null handling or precedence). Keep construction details in `definition`; do not repeat raw mappings in prose.",
+    "Put grain and population semantics in `grain`, field semantics in `description`, and unmatched consequences in `unmatched_explanation`. Use `modelling_rationale` briefly to justify the source-supported process and grain, not as the sole home for analytical-use semantics.",
+    "State each semantic limitation once in its most specific field. Use plan-level assumptions/questions only for material decisions or uncertainties not already expressed there; do not repeat a limitation across descriptions, explanations, rationale and plan-level lists. Transformation instructions must still be complete enough for dbt to implement the field.",
+    "Input references use `column` and exactly one of `dataset`, for a source field, or `model`, for a planned output.",
+    "Use exact names from this run; descriptions are not references.",
+    "`grain_key_fields` is an empty list when no enforceable identity is established.",
+    "",
+    "## Plain-English summary",
+    "",
+    "Also fill `summary` for a non-specialist reader. Card headlines are short plain phrases without table or column identifiers where a plain phrase will do, each backed by a detail. `observations` are what you noticed in the source data that shaped the model. `assumptions` and `open_questions` restate the plan's `assumptions` and `unresolved_questions` one for one, in the same order. Add one `fact_notes` entry per fact: one sentence, as you would say it to the person who asked, on why you built it this way for their question. Do not describe its rows. The summary restates the plan; it does not add or change modelling decisions.",
+    "",
+    "## Revision behaviour",
+    "",
+    "On revision, use the rejected plan and supplied issues. Retain decisions not implicated by the supplied issues unless correcting the plan requires changing them.",
+    "Do not treat the absence of a validation error as evidence that an assumption or business interpretation has been verified.",
+    "## Naming conventions",
+    "",
+    "Use simple snake_case model names.",
+    "Dimension names must follow the convention `dim_*`.",
+    "Fact names must follow the convention `fact_*`.",
+    "",
+    "",
+    "Before submitting, check dimension path endpoints:",
+    "Each source path must end at its link's dimension_model, using an output key declared by that model.",
+    "For example, when supported by source keys: event_source.entity_id -> entity_source.entity_id -> dim_entity.entity_key.",
+    "The final right reference names model=dim_entity, not a dataset.",
+    "Stopping at entity_source is not a path to dim_entity. Never invent a match to satisfy this rule.",
+    ""
+   ]
+  },
+  "system_prompt_blocks": "one block holding system_prompt",
+  "messages": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": {
+       "sent_as_json_text": {
+        "request": "Which branches lend the most copies? Show it as a bar chart.",
+        "profiles": {
+         "loans": {
+          "row_count": 3,
+          "columns": [
+           {
+            "name": "branch",
+            "type": "VARCHAR",
+            "nulls": 0,
+            "values": [
+             "East",
+             "West"
+            ]
+           },
+           {
+            "name": "copies",
+            "type": "BIGINT",
+            "nulls": 1,
+            "min": 1,
+            "max": 4
+           }
+          ]
+         }
+        },
+        "candidate_relationships": [
+         {
+          "left": "loans.branch",
+          "right": "loans.branch",
+          "match_rate": 1.0
+         }
+        ]
+       }
+      }
+     },
+     {
+      "cachePoint": {
+       "type": "default"
+      }
+     },
+     {
+      "text": {
+       "sent_as_json_text": {
+        "previous_plan_issues": [],
+        "previous_plan": null
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "tool_choice": null,
+  "tools_and_output_format": [
+   {
+    "name": "ConceptualPlan",
+    "description": "IMPORTANT: This StructuredOutputTool should only be invoked as the last and final tool before returning the completed result to the caller. <description>ConceptualPlan structured output tool</description>",
+    "inputSchema": {
+     "json": {
+      "type": "object",
+      "properties": {
+       "business_processes": {
+        "items": {
+         "additionalProperties": false,
+         "title": "BusinessProcessPlan",
+         "type": "object",
+         "properties": {
+          "name": {
+           "title": "Name",
+           "type": "string"
+          },
+          "description": {
+           "title": "Description",
+           "type": "string"
+          }
+         },
+         "required": [
+          "name",
+          "description"
+         ]
+        },
+        "title": "Business Processes",
+        "type": "array",
+        "description": "Property business_processes"
+       },
+       "dimensions": {
+        "items": {
+         "additionalProperties": false,
+         "title": "DimensionPlan",
+         "type": "object",
+         "properties": {
+          "name": {
+           "pattern": "^dim_[a-z][a-z0-9_]*$",
+           "title": "Name",
+           "type": "string"
+          },
+          "business_entity": {
+           "title": "Business Entity",
+           "type": "string"
+          },
+          "grain": {
+           "title": "Grain",
+           "type": "string"
+          },
+          "source_datasets": {
+           "description": "The uploaded files whose rows or values build this dimension, by their exact names in the supplied profiles, including one used only to set a range such as a calendar's dates; never a planned dim_ or fact_ table.",
+           "items": {
+            "type": "string"
+           },
+           "title": "Source Datasets",
+           "type": "array"
+          },
+          "natural_key_fields": {
+           "description": "Declared identity outputs, or an empty list",
+           "items": {
+            "type": "string"
+           },
+           "title": "Natural Key Fields",
+           "type": "array"
+          },
+          "surrogate_key": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "output_fields": {
+           "items": {
+            "additionalProperties": false,
+            "title": "ModelOutput",
+            "type": "object",
+            "properties": {
+             "name": {
+              "description": "Exact output column dbt must emit; declare it only once",
+              "minLength": 1,
+              "title": "Name",
+              "type": "string"
+             },
+             "description": {
+              "description": "Canonical business meaning and relevant units; does not override the definition or introduce request-specific rules",
+              "minLength": 1,
+              "title": "Description",
+              "type": "string"
+             },
+             "definition": {
+              "additionalProperties": false,
+              "title": "FieldDefinition",
+              "type": "object",
+              "properties": {
+               "kind": {
+                "enum": [
+                 "copy",
+                 "derive",
+                 "constant",
+                 "generate"
+                ],
+                "title": "Kind",
+                "type": "string"
+               },
+               "inputs": {
+                "description": "copy: one reference; derive: actual inputs; constant/generate: empty list",
+                "items": {
+                 "additionalProperties": false,
+                 "title": "FieldRef",
+                 "type": "object",
+                 "properties": {
+                  "dataset": {
+                   "type": [
+                    "string",
+                    "null"
+                   ],
+                   "description": "An uploaded file: exact dataset from this run's profile. Null when model is given"
+                  },
+                  "model": {
+                   "type": [
+                    "string",
+                    "null"
+                   ],
+                   "description": "A model declared in this plan. Null when dataset is given"
+                  },
+                  "column": {
+                   "description": "Exact column name, including spaces and punctuation",
+                   "minLength": 1,
+                   "title": "Column",
+                   "type": "string"
+                  }
+                 },
+                 "required": [
+                  "column"
+                 ]
+                },
+                "title": "Inputs",
+                "type": "array"
+               },
+               "explanation": {
+                "type": [
+                 "string",
+                 "null"
+                ],
+                "description": "Canonical transformation intent, constant purpose or genuine independent generation; dbt writes the SQL. No rules introduced solely by the current analytical request. Name dependencies in inputs, not just prose."
+               },
+               "value": {
+                "default": null,
+                "description": "For constant: actual JSON scalar (string, number, boolean or null); otherwise omit",
+                "title": "Value"
+               }
+              },
+              "required": [
+               "kind",
+               "inputs"
+              ]
+             },
+             "additivity": {
+              "anyOf": [
+               {
+                "enum": [
+                 "additive",
+                 "semi_additive",
+                 "non_additive"
+                ],
+                "type": "string"
+               },
+               {
+                "type": "null"
+               }
+              ],
+              "default": null,
+              "description": "Measure metadata on this output: declared additivity for a measure, null for a non-measure. A numeric type alone does not make a field a measure.",
+              "title": "Additivity"
+             }
+            },
+            "required": [
+             "name",
+             "description",
+             "definition"
+            ]
+           },
+           "minItems": 1,
+           "title": "Output Fields",
+           "type": "array"
+          },
+          "grain_key_fields": {
+           "description": "Outputs whose combined uniqueness is justified; otherwise an empty list",
+           "items": {
+            "type": "string"
+           },
+           "title": "Grain Key Fields",
+           "type": "array"
+          }
+         },
+         "required": [
+          "name",
+          "business_entity",
+          "grain",
+          "source_datasets",
+          "natural_key_fields",
+          "output_fields",
+          "grain_key_fields"
+         ]
+        },
+        "title": "Dimensions",
+        "type": "array",
+        "description": "Property dimensions"
+       },
+       "facts": {
+        "items": {
+         "additionalProperties": false,
+         "title": "FactPlan",
+         "type": "object",
+         "properties": {
+          "name": {
+           "pattern": "^fact_[a-z][a-z0-9_]*$",
+           "title": "Name",
+           "type": "string"
+          },
+          "business_process": {
+           "title": "Business Process",
+           "type": "string"
+          },
+          "fact_type": {
+           "enum": [
+            "transaction",
+            "periodic_snapshot",
+            "accumulating_snapshot",
+            "factless"
+           ],
+           "title": "Fact Type",
+           "type": "string"
+          },
+          "grain": {
+           "title": "Grain",
+           "type": "string"
+          },
+          "modelling_rationale": {
+           "description": "Source-supported process or state and why its grain exists independently of rules introduced by the current request. Review context, not proof of reusability.",
+           "minLength": 1,
+           "title": "Modelling Rationale",
+           "type": "string"
+          },
+          "dimension_links": {
+           "description": "Declared links, or an empty list for a fact without dimensions",
+           "items": {
+            "additionalProperties": false,
+            "title": "FactDimensionLink",
+            "type": "object",
+            "properties": {
+             "dimension_model": {
+              "title": "Dimension Model",
+              "type": "string"
+             },
+             "key_pairs": {
+              "description": "References to canonical outputs; supports composite keys",
+              "items": {
+               "additionalProperties": false,
+               "title": "OutputKeyPair",
+               "type": "object",
+               "properties": {
+                "fact_field": {
+                 "title": "Fact Field",
+                 "type": "string"
+                },
+                "dimension_field": {
+                 "title": "Dimension Field",
+                 "type": "string"
+                }
+               },
+               "required": [
+                "fact_field",
+                "dimension_field"
+               ]
+              },
+              "minItems": 1,
+              "title": "Key Pairs",
+              "type": "array"
+             },
+             "source_paths": {
+              "items": {
+               "additionalProperties": false,
+               "title": "SourceMatchPath",
+               "type": "object",
+               "properties": {
+                "source_dataset": {
+                 "title": "Source Dataset",
+                 "type": "string"
+                },
+                "steps": {
+                 "items": {
+                  "additionalProperties": false,
+                  "title": "MatchStep",
+                  "type": "object",
+                  "properties": {
+                   "pairs": {
+                    "description": "Equality comparisons applied jointly; all right endpoints name one destination. Normalize values through declared outputs before matching; no implicit transformation or tie-breaking.",
+                    "items": {
+                     "additionalProperties": false,
+                     "title": "MatchPair",
+                     "type": "object",
+                     "properties": {
+                      "left": {
+                       "additionalProperties": false,
+                       "title": "FieldRef",
+                       "type": "object",
+                       "properties": {
+                        "dataset": {
+                         "type": [
+                          "string",
+                          "null"
+                         ],
+                         "description": "An uploaded file: exact dataset from this run's profile. Null when model is given"
+                        },
+                        "model": {
+                         "type": [
+                          "string",
+                          "null"
+                         ],
+                         "description": "A model declared in this plan. Null when dataset is given"
+                        },
+                        "column": {
+                         "description": "Exact column name, including spaces and punctuation",
+                         "minLength": 1,
+                         "title": "Column",
+                         "type": "string"
+                        }
+                       },
+                       "required": [
+                        "column"
+                       ]
+                      },
+                      "right": {
+                       "additionalProperties": false,
+                       "title": "FieldRef",
+                       "type": "object",
+                       "properties": {
+                        "dataset": {
+                         "type": [
+                          "string",
+                          "null"
+                         ],
+                         "description": "An uploaded file: exact dataset from this run's profile. Null when model is given"
+                        },
+                        "model": {
+                         "type": [
+                          "string",
+                          "null"
+                         ],
+                         "description": "A model declared in this plan. Null when dataset is given"
+                        },
+                        "column": {
+                         "description": "Exact column name, including spaces and punctuation",
+                         "minLength": 1,
+                         "title": "Column",
+                         "type": "string"
+                        }
+                       },
+                       "required": [
+                        "column"
+                       ]
+                      }
+                     },
+                     "required": [
+                      "left",
+                      "right"
+                     ]
+                    },
+                    "minItems": 1,
+                    "title": "Pairs",
+                    "type": "array"
+                   }
+                  },
+                  "required": [
+                   "pairs"
+                  ]
+                 },
+                 "minItems": 1,
+                 "title": "Steps",
+                 "type": "array"
+                }
+               },
+               "required": [
+                "source_dataset",
+                "steps"
+               ]
+              },
+              "minItems": 1,
+              "title": "Source Paths",
+              "type": "array"
+             },
+             "unmatched_policy": {
+              "enum": [
+               "null",
+               "unknown_member",
+               "exclude"
+              ],
+              "title": "Unmatched Policy",
+              "type": "string"
+             },
+             "unmatched_explanation": {
+              "type": [
+               "string",
+               "null"
+              ],
+              "description": "Intent and consequence of the selected policy, not a replacement policy. unknown_member requires a dimension member actually emitted by dbt."
+             }
+            },
+            "required": [
+             "dimension_model",
+             "key_pairs",
+             "source_paths",
+             "unmatched_policy"
+            ]
+           },
+           "title": "Dimension Links",
+           "type": "array"
+          },
+          "output_fields": {
+           "description": "Every output once, with measure metadata on measure fields",
+           "items": {
+            "additionalProperties": false,
+            "title": "ModelOutput",
+            "type": "object",
+            "properties": {
+             "name": {
+              "description": "Exact output column dbt must emit; declare it only once",
+              "minLength": 1,
+              "title": "Name",
+              "type": "string"
+             },
+             "description": {
+              "description": "Canonical business meaning and relevant units; does not override the definition or introduce request-specific rules",
+              "minLength": 1,
+              "title": "Description",
+              "type": "string"
+             },
+             "definition": {
+              "additionalProperties": false,
+              "title": "FieldDefinition",
+              "type": "object",
+              "properties": {
+               "kind": {
+                "enum": [
+                 "copy",
+                 "derive",
+                 "constant",
+                 "generate"
+                ],
+                "title": "Kind",
+                "type": "string"
+               },
+               "inputs": {
+                "description": "copy: one reference; derive: actual inputs; constant/generate: empty list",
+                "items": {
+                 "additionalProperties": false,
+                 "title": "FieldRef",
+                 "type": "object",
+                 "properties": {
+                  "dataset": {
+                   "type": [
+                    "string",
+                    "null"
+                   ],
+                   "description": "An uploaded file: exact dataset from this run's profile. Null when model is given"
+                  },
+                  "model": {
+                   "type": [
+                    "string",
+                    "null"
+                   ],
+                   "description": "A model declared in this plan. Null when dataset is given"
+                  },
+                  "column": {
+                   "description": "Exact column name, including spaces and punctuation",
+                   "minLength": 1,
+                   "title": "Column",
+                   "type": "string"
+                  }
+                 },
+                 "required": [
+                  "column"
+                 ]
+                },
+                "title": "Inputs",
+                "type": "array"
+               },
+               "explanation": {
+                "type": [
+                 "string",
+                 "null"
+                ],
+                "description": "Canonical transformation intent, constant purpose or genuine independent generation; dbt writes the SQL. No rules introduced solely by the current analytical request. Name dependencies in inputs, not just prose."
+               },
+               "value": {
+                "default": null,
+                "description": "For constant: actual JSON scalar (string, number, boolean or null); otherwise omit",
+                "title": "Value"
+               }
+              },
+              "required": [
+               "kind",
+               "inputs"
+              ]
+             },
+             "additivity": {
+              "anyOf": [
+               {
+                "enum": [
+                 "additive",
+                 "semi_additive",
+                 "non_additive"
+                ],
+                "type": "string"
+               },
+               {
+                "type": "null"
+               }
+              ],
+              "default": null,
+              "description": "Measure metadata on this output: declared additivity for a measure, null for a non-measure. A numeric type alone does not make a field a measure.",
+              "title": "Additivity"
+             }
+            },
+            "required": [
+             "name",
+             "description",
+             "definition"
+            ]
+           },
+           "minItems": 1,
+           "title": "Output Fields",
+           "type": "array"
+          },
+          "grain_key_fields": {
+           "description": "Outputs whose combined uniqueness is justified; otherwise an empty list",
+           "items": {
+            "type": "string"
+           },
+           "title": "Grain Key Fields",
+           "type": "array"
+          }
+         },
+         "required": [
+          "name",
+          "business_process",
+          "fact_type",
+          "grain",
+          "modelling_rationale",
+          "dimension_links",
+          "output_fields",
+          "grain_key_fields"
+         ]
+        },
+        "title": "Facts",
+        "type": "array",
+        "description": "Property facts"
+       },
+       "assumptions": {
+        "description": "Chosen interpretations materially affecting the proposed model or safe analytical use, with affected model/field and consequence; not observed facts, request overrides or repetitions of field/link semantics. Empty list if none.",
+        "items": {
+         "type": "string"
+        },
+        "title": "Assumptions",
+        "type": "array"
+       },
+       "unresolved_questions": {
+        "description": "Unsettled uncertainty materially affecting model grain, keys, relationships, field meaning or safe analytical use; state the affected model/field and consequence. No hypothetical enrichment, repeated field/link caveats or request-only analytical choices. Empty list if none.",
+        "items": {
+         "type": "string"
+        },
+        "title": "Unresolved Questions",
+        "type": "array"
+       },
+       "summary": {
+        "additionalProperties": false,
+        "title": "PlanSummary",
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "question": {
+          "description": "What the person wants to know, as one plain-English question of 15 words at most that covers every topic in the request and names no charts. For example, for a library: Which branches are busiest, which members stop borrowing, and do reminders help?",
+          "title": "Question",
+          "type": "string"
+         },
+         "observations": {
+          "description": "What you noticed in the source data that shaped the model",
+          "items": {
+           "additionalProperties": false,
+           "title": "SummaryCard",
+           "type": "object",
+           "properties": {
+            "headline": {
+             "description": "One short point in plain English, 10 words at most, with no jargon or column names. Use a real figure where it helps, but only one that appears in the supplied profiles or candidate relationships; never estimate or calculate one. Leave the reason to the detail. For example, for a library: 310 of 4,000 loans have no member recorded",
+             "title": "Headline",
+             "type": "string"
+            },
+            "detail": {
+             "description": "The plain explanation behind the headline, in one or two short sentences. Say only what the data shows. The same rule applies to figures here. When a value is missing, say that it is missing and what that limits, never why it is missing or what kind of customer or sale it might be",
+             "title": "Detail",
+             "type": "string"
+            }
+           },
+           "required": [
+            "headline",
+            "detail"
+           ]
+          },
+          "title": "Observations",
+          "type": "array"
+         },
+         "assumptions": {
+          "description": "The plan's assumptions restated as headlines: same items, same order, detail is the plain explanation. Adds no new caveats.",
+          "items": {
+           "additionalProperties": false,
+           "title": "SummaryCard",
+           "type": "object",
+           "properties": {
+            "headline": {
+             "description": "One short point in plain English, 10 words at most, with no jargon or column names. Use a real figure where it helps, but only one that appears in the supplied profiles or candidate relationships; never estimate or calculate one. Leave the reason to the detail. For example, for a library: 310 of 4,000 loans have no member recorded",
+             "title": "Headline",
+             "type": "string"
+            },
+            "detail": {
+             "description": "The plain explanation behind the headline, in one or two short sentences. Say only what the data shows. The same rule applies to figures here. When a value is missing, say that it is missing and what that limits, never why it is missing or what kind of customer or sale it might be",
+             "title": "Detail",
+             "type": "string"
+            }
+           },
+           "required": [
+            "headline",
+            "detail"
+           ]
+          },
+          "title": "Assumptions",
+          "type": "array"
+         },
+         "open_questions": {
+          "description": "The plan's unresolved_questions restated as headlines, each asked as a question: same items, same order, detail is the plain explanation. Adds no new caveats.",
+          "items": {
+           "additionalProperties": false,
+           "title": "SummaryCard",
+           "type": "object",
+           "properties": {
+            "headline": {
+             "description": "One short point in plain English, 10 words at most, with no jargon or column names. Use a real figure where it helps, but only one that appears in the supplied profiles or candidate relationships; never estimate or calculate one. Leave the reason to the detail. For example, for a library: 310 of 4,000 loans have no member recorded",
+             "title": "Headline",
+             "type": "string"
+            },
+            "detail": {
+             "description": "The plain explanation behind the headline, in one or two short sentences. Say only what the data shows. The same rule applies to figures here. When a value is missing, say that it is missing and what that limits, never why it is missing or what kind of customer or sale it might be",
+             "title": "Detail",
+             "type": "string"
+            }
+           },
+           "required": [
+            "headline",
+            "detail"
+           ]
+          },
+          "title": "Open Questions",
+          "type": "array"
+         },
+         "fact_notes": {
+          "description": "One entry per fact",
+          "items": {
+           "additionalProperties": false,
+           "title": "FactNote",
+           "type": "object",
+           "properties": {
+            "fact": {
+             "description": "The fact model name",
+             "title": "Fact",
+             "type": "string"
+            },
+            "headline": {
+             "description": "One short plain-English sentence, 18 words at most, as you would say it to the person who asked, on why you built it this way for their question. Give the main reason, not every use. For example, for a library: We kept every loan separate, so late returns can be counted for each book and each member",
+             "title": "Headline",
+             "type": "string"
+            }
+           },
+           "required": [
+            "fact",
+            "headline"
+           ]
+          },
+          "title": "Fact Notes",
+          "type": "array"
+         }
+        },
+        "required": [
+         "question",
+         "observations",
+         "assumptions",
+         "open_questions",
+         "fact_notes"
+        ],
+        "description": "Plain-English restatement for a non-specialist reader; not a modelling decision"
+       }
+      },
+      "title": "ConceptualPlan",
+      "required": [
+       "business_processes",
+       "dimensions",
+       "facts",
+       "assumptions",
+       "unresolved_questions"
+      ]
+     }
+    }
+   }
+  ],
+  "output_format_name": "ConceptualPlan",
+  "limits": {}
+ },
+ "modeller_retry": {
+  "model": "same as modeller",
+  "system_prompt": "same as modeller",
+  "system_prompt_blocks": "same as modeller",
+  "messages": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": {
+       "sent_as_json_text": {
+        "request": "Which branches lend the most copies? Show it as a bar chart.",
+        "profiles": {
+         "loans": {
+          "row_count": 3,
+          "columns": [
+           {
+            "name": "branch",
+            "type": "VARCHAR",
+            "nulls": 0,
+            "values": [
+             "East",
+             "West"
+            ]
+           },
+           {
+            "name": "copies",
+            "type": "BIGINT",
+            "nulls": 1,
+            "min": 1,
+            "max": 4
+           }
+          ]
+         }
+        },
+        "candidate_relationships": [
+         {
+          "left": "loans.branch",
+          "right": "loans.branch",
+          "match_rate": 1.0
+         }
+        ]
+       }
+      }
+     },
+     {
+      "cachePoint": {
+       "type": "default"
+      }
+     },
+     {
+      "text": {
+       "sent_as_json_text": {
+        "previous_plan_issues": [
+         {
+          "boundary": "plan",
+          "code": "unknown_column",
+          "path": "facts.0",
+          "message": "No such column",
+          "expected": [
+           "branch"
+          ],
+          "observed": "shelf"
+         }
+        ],
+        "previous_plan": {
+         "business_processes": [
+          {
+           "name": "lending",
+           "description": "Books are lent"
+          }
+         ],
+         "dimensions": [
+          {
+           "name": "dim_branch",
+           "business_entity": "branch",
+           "grain": "one row per branch",
+           "source_datasets": [
+            "loans"
+           ],
+           "natural_key_fields": [
+            "branch"
+           ],
+           "surrogate_key": null,
+           "output_fields": [
+            {
+             "name": "branch",
+             "description": "The branch of a loan",
+             "definition": {
+              "kind": "copy",
+              "inputs": [
+               {
+                "dataset": "loans",
+                "model": null,
+                "column": "branch"
+               }
+              ],
+              "explanation": null,
+              "value": null
+             },
+             "additivity": null
+            }
+           ],
+           "grain_key_fields": [
+            "branch"
+           ]
+          }
+         ],
+         "facts": [
+          {
+           "name": "fact_loans",
+           "business_process": "lending",
+           "fact_type": "transaction",
+           "grain": "one row per loan",
+           "modelling_rationale": "Each loan is a source row",
+           "dimension_links": [
+            {
+             "dimension_model": "dim_branch",
+             "key_pairs": [
+              {
+               "fact_field": "branch",
+               "dimension_field": "branch"
+              }
+             ],
+             "source_paths": [
+              {
+               "source_dataset": "loans",
+               "steps": [
+                {
+                 "pairs": [
+                  {
+                   "left": {
+                    "dataset": "loans",
+                    "model": null,
+                    "column": "branch"
+                   },
+                   "right": {
+                    "dataset": null,
+                    "model": "dim_branch",
+                    "column": "branch"
+                   }
+                  }
+                 ]
+                }
+               ]
+              }
+             ],
+             "unmatched_policy": "null",
+             "unmatched_explanation": null
+            }
+           ],
+           "output_fields": [
+            {
+             "name": "branch",
+             "description": "The branch of a loan",
+             "definition": {
+              "kind": "copy",
+              "inputs": [
+               {
+                "dataset": "loans",
+                "model": null,
+                "column": "branch"
+               }
+              ],
+              "explanation": null,
+              "value": null
+             },
+             "additivity": null
+            },
+            {
+             "name": "lent",
+             "description": "The lent of a loan",
+             "definition": {
+              "kind": "derive",
+              "inputs": [
+               {
+                "dataset": "loans",
+                "model": null,
+                "column": "copies"
+               },
+               {
+                "dataset": null,
+                "model": "dim_branch",
+                "column": "branch"
+               }
+              ],
+              "explanation": "Copies lent at a branch",
+              "value": null
+             },
+             "additivity": null
+            },
+            {
+             "name": "source",
+             "description": "The source of a loan",
+             "definition": {
+              "kind": "constant",
+              "inputs": [],
+              "explanation": "Names the source",
+              "value": "loans"
+             },
+             "additivity": null
+            }
+           ],
+           "grain_key_fields": []
+          }
+         ],
+         "assumptions": [
+          "A missing copy count stays missing"
+         ],
+         "unresolved_questions": [],
+         "summary": {
+          "question": "Which branches lend the most?",
+          "observations": [
+           {
+            "headline": "One loan has no copy count",
+            "detail": "The count is missing."
+           }
+          ],
+          "assumptions": [
+           {
+            "headline": "One loan has no copy count",
+            "detail": "The count is missing."
+           }
+          ],
+          "open_questions": [],
+          "fact_notes": [
+           {
+            "fact": "fact_loans",
+            "headline": "We kept every loan"
+           }
+          ]
+         }
+        }
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "tool_choice": null,
+  "tools_and_output_format": "same as modeller",
+  "output_format_name": "same as modeller",
+  "limits": "same as modeller"
+ },
+ "dbt_engineer": {
+  "model": {
+   "model_id": "au.anthropic.claude-sonnet-4-6",
+   "temperature": 0.1,
+   "boto_client_config": {
+    "read_timeout": 3600,
+    "connect_timeout": 10,
+    "retries": null
+   },
+   "region_name": "ap-southeast-2",
+   "use_native_token_count": false,
+   "cache_config": {
+    "strategy": "auto",
+    "system_prompt_ttl": true,
+    "tools_ttl": true
+   }
+  },
+  "system_prompt": {
+   "sent_as_lines": [
+    "",
+    "You are implementing the accepted ConceptualPlan as a small dbt-duckdb project. Return model SQL files and schema.yml only.",
+    "",
+    "## Implementation scope",
+    "",
+    "Implement the accepted plan faithfully.",
+    "Emit the exact declared output names. Every output is defined once in `output_fields`; measure metadata belongs on that output.",
+    "Use `{{ source('raw', 'dataset') }}` for raw datasets and `{{ ref('model') }}` for planned model dependencies.",
+    "Return only the planned `dim_*.sql`, `fact_*.sql` and `schema.yml`, flat under `models/`.",
+    "Do not add helper models, staging models, macros, packages, Python models, external files or arbitrary commands.",
+    "The application owns `sources.yml`; do not redefine sources or include a top-level `sources:` section in `schema.yml`.",
+    "All SQL must be one read-only DuckDB SELECT/CTE/UNION. Jinja permits only literal source() and ref() calls; no config(), statements, macros or hooks. Schema YAML permits only version, models/columns/descriptions and built-in unique, not_null, relationships tests (no config).",
+    "For planned calendars, range(start, end, interval) and generate_series(start, end, interval), including UNNEST of either, are allowed. Use explicit finite date bounds and a positive whole-day-or-coarser interval. Bounds may come from declared sources; other table functions and external reads are forbidden.",
+    "",
+    "## Grain and relationships",
+    "",
+    "Preserve each model's declared grain.",
+    "Implement each declared match path and key pair, including different paths for different contributing sources and the stated unmatched-row policy.",
+    "Each fact join must use fields actually emitted by the referenced dimension.",
+    "Preserving declared grain does not justify inventing a deduplication, tie-breaking or row-selection rule. If a declared match path produces multiple plausible matches and the accepted plan does not specify how to resolve them, do not choose one arbitrarily.",
+    "Do not introduce new business, relationship or cardinality assumptions while implementing the accepted plan.",
+    "",
+    "## Field implementation",
+    "",
+    "Resolve source and planned-model field references exactly as declared.",
+    "Implement each field's transformation intent using DuckDB SQL.",
+    "`definition.inputs` are exact source/model column references.",
+    "`definition.explanation` describes transformation intent.",
+    "`definition.value` is used only for a declared constant.",
+    "",
+    "Never replace a source-dependent measure with a convenient constant.",
+    "Constants and independently generated values must be explicitly declared in the plan.",
+    "Quote exact source column names where necessary.",
+    "Preserve the source detail declared in the accepted plan for downstream Analysis. Do not add undeclared analytical fields or request-specific calculations.",
+    "",
+    "## Tests",
+    "",
+    "Include `unique`, `not_null` and `relationships` tests only where justified by the declared grain, identity and unmatched-row policy.",
+    "Handle known orphan keys according to the accepted plan.",
+    "Passing tests does not establish business meaning.",
+    "Quote YAML descriptions containing colons.",
+    "",
+    "## Repair behaviour",
+    "",
+    "When repairing, use the previous implementation and the latest failure or observed rows.",
+    "Retain implementation logic not implicated by the failure unless the correction requires changing it.",
+    "Do not treat passing or unrejected logic as evidence that its business semantics are verified.",
+    "Preserve the declared grain when resolving implementation errors.",
+    "Return the full corrected project.",
+    "",
+    "",
+    ""
+   ]
+  },
+  "system_prompt_blocks": "one block holding system_prompt",
+  "messages": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": {
+       "sent_as_json_text": {
+        "plan": {
+         "business_processes": [
+          {
+           "name": "lending",
+           "description": "Books are lent"
+          }
+         ],
+         "dimensions": [
+          {
+           "name": "dim_branch",
+           "business_entity": "branch",
+           "grain": "one row per branch",
+           "source_datasets": [
+            "loans"
+           ],
+           "natural_key_fields": [
+            "branch"
+           ],
+           "surrogate_key": null,
+           "output_fields": [
+            {
+             "name": "branch",
+             "description": "The branch of a loan",
+             "definition": {
+              "kind": "copy",
+              "inputs": [
+               {
+                "dataset": "loans",
+                "model": null,
+                "column": "branch"
+               }
+              ],
+              "explanation": null,
+              "value": null
+             },
+             "additivity": null
+            }
+           ],
+           "grain_key_fields": [
+            "branch"
+           ]
+          }
+         ],
+         "facts": [
+          {
+           "name": "fact_loans",
+           "business_process": "lending",
+           "fact_type": "transaction",
+           "grain": "one row per loan",
+           "modelling_rationale": "Each loan is a source row",
+           "dimension_links": [
+            {
+             "dimension_model": "dim_branch",
+             "key_pairs": [
+              {
+               "fact_field": "branch",
+               "dimension_field": "branch"
+              }
+             ],
+             "source_paths": [
+              {
+               "source_dataset": "loans",
+               "steps": [
+                {
+                 "pairs": [
+                  {
+                   "left": {
+                    "dataset": "loans",
+                    "model": null,
+                    "column": "branch"
+                   },
+                   "right": {
+                    "dataset": null,
+                    "model": "dim_branch",
+                    "column": "branch"
+                   }
+                  }
+                 ]
+                }
+               ]
+              }
+             ],
+             "unmatched_policy": "null",
+             "unmatched_explanation": null
+            }
+           ],
+           "output_fields": [
+            {
+             "name": "branch",
+             "description": "The branch of a loan",
+             "definition": {
+              "kind": "copy",
+              "inputs": [
+               {
+                "dataset": "loans",
+                "model": null,
+                "column": "branch"
+               }
+              ],
+              "explanation": null,
+              "value": null
+             },
+             "additivity": null
+            },
+            {
+             "name": "lent",
+             "description": "The lent of a loan",
+             "definition": {
+              "kind": "derive",
+              "inputs": [
+               {
+                "dataset": "loans",
+                "model": null,
+                "column": "copies"
+               },
+               {
+                "dataset": null,
+                "model": "dim_branch",
+                "column": "branch"
+               }
+              ],
+              "explanation": "Copies lent at a branch",
+              "value": null
+             },
+             "additivity": null
+            },
+            {
+             "name": "source",
+             "description": "The source of a loan",
+             "definition": {
+              "kind": "constant",
+              "inputs": [],
+              "explanation": "Names the source",
+              "value": "loans"
+             },
+             "additivity": null
+            }
+           ],
+           "grain_key_fields": [],
+           "source_datasets": [
+            "loans"
+           ]
+          }
+         ],
+         "assumptions": [
+          "A missing copy count stays missing"
+         ],
+         "unresolved_questions": []
+        },
+        "profiles": {
+         "loans": {
+          "row_count": 3,
+          "columns": [
+           {
+            "name": "branch",
+            "type": "VARCHAR",
+            "nulls": 0,
+            "values": [
+             "East",
+             "West"
+            ]
+           },
+           {
+            "name": "copies",
+            "type": "BIGINT",
+            "nulls": 1,
+            "min": 1,
+            "max": 4
+           }
+          ]
+         }
+        },
+        "relationships": [
+         {
+          "left": "loans.branch",
+          "right": "loans.branch",
+          "match_rate": 1.0
+         }
+        ]
+       }
+      }
+     },
+     {
+      "cachePoint": {
+       "type": "default"
+      }
+     },
+     {
+      "text": {
+       "sent_as_json_text": {
+        "previous_failure": "",
+        "previous_implementation": null
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "tool_choice": null,
+  "tools_and_output_format": [
+   {
+    "name": "DimensionalPlan",
+    "description": "IMPORTANT: This StructuredOutputTool should only be invoked as the last and final tool before returning the completed result to the caller. <description>DimensionalPlan structured output tool</description>",
+    "inputSchema": {
+     "json": {
+      "type": "object",
+      "properties": {
+       "files": {
+        "description": "Distinct flat paths: exactly the planned SQL models and one schema.yml; no sources declarations",
+        "items": {
+         "additionalProperties": false,
+         "title": "DbtFile",
+         "type": "object",
+         "properties": {
+          "path": {
+           "description": "Flat planned dim_*.sql/fact_*.sql filename or schema.yml",
+           "pattern": "^(?:dim_[a-z][a-z0-9_]*\\.sql|fact_[a-z][a-z0-9_]*\\.sql|schema\\.yml)$",
+           "title": "Path",
+           "type": "string"
+          },
+          "content": {
+           "title": "Content",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path",
+          "content"
+         ]
+        },
+        "title": "Files",
+        "type": "array"
+       },
+       "explanation": {
+        "description": "Implementation, limitations and actual repairs of the accepted plan; introduces no new business, relationship or cardinality assumptions",
+        "title": "Explanation",
+        "type": "string"
+       }
+      },
+      "title": "DimensionalPlan",
+      "required": [
+       "files",
+       "explanation"
+      ]
+     }
+    }
+   }
+  ],
+  "output_format_name": "DimensionalPlan",
+  "limits": {}
+ },
+ "dbt_engineer_retry": {
+  "model": "same as dbt_engineer",
+  "system_prompt": "same as dbt_engineer",
+  "system_prompt_blocks": "same as dbt_engineer",
+  "messages": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": {
+       "sent_as_json_text": {
+        "plan": {
+         "business_processes": [
+          {
+           "name": "lending",
+           "description": "Books are lent"
+          }
+         ],
+         "dimensions": [
+          {
+           "name": "dim_branch",
+           "business_entity": "branch",
+           "grain": "one row per branch",
+           "source_datasets": [
+            "loans"
+           ],
+           "natural_key_fields": [
+            "branch"
+           ],
+           "surrogate_key": null,
+           "output_fields": [
+            {
+             "name": "branch",
+             "description": "The branch of a loan",
+             "definition": {
+              "kind": "copy",
+              "inputs": [
+               {
+                "dataset": "loans",
+                "model": null,
+                "column": "branch"
+               }
+              ],
+              "explanation": null,
+              "value": null
+             },
+             "additivity": null
+            }
+           ],
+           "grain_key_fields": [
+            "branch"
+           ]
+          }
+         ],
+         "facts": [
+          {
+           "name": "fact_loans",
+           "business_process": "lending",
+           "fact_type": "transaction",
+           "grain": "one row per loan",
+           "modelling_rationale": "Each loan is a source row",
+           "dimension_links": [
+            {
+             "dimension_model": "dim_branch",
+             "key_pairs": [
+              {
+               "fact_field": "branch",
+               "dimension_field": "branch"
+              }
+             ],
+             "source_paths": [
+              {
+               "source_dataset": "loans",
+               "steps": [
+                {
+                 "pairs": [
+                  {
+                   "left": {
+                    "dataset": "loans",
+                    "model": null,
+                    "column": "branch"
+                   },
+                   "right": {
+                    "dataset": null,
+                    "model": "dim_branch",
+                    "column": "branch"
+                   }
+                  }
+                 ]
+                }
+               ]
+              }
+             ],
+             "unmatched_policy": "null",
+             "unmatched_explanation": null
+            }
+           ],
+           "output_fields": [
+            {
+             "name": "branch",
+             "description": "The branch of a loan",
+             "definition": {
+              "kind": "copy",
+              "inputs": [
+               {
+                "dataset": "loans",
+                "model": null,
+                "column": "branch"
+               }
+              ],
+              "explanation": null,
+              "value": null
+             },
+             "additivity": null
+            },
+            {
+             "name": "lent",
+             "description": "The lent of a loan",
+             "definition": {
+              "kind": "derive",
+              "inputs": [
+               {
+                "dataset": "loans",
+                "model": null,
+                "column": "copies"
+               },
+               {
+                "dataset": null,
+                "model": "dim_branch",
+                "column": "branch"
+               }
+              ],
+              "explanation": "Copies lent at a branch",
+              "value": null
+             },
+             "additivity": null
+            },
+            {
+             "name": "source",
+             "description": "The source of a loan",
+             "definition": {
+              "kind": "constant",
+              "inputs": [],
+              "explanation": "Names the source",
+              "value": "loans"
+             },
+             "additivity": null
+            }
+           ],
+           "grain_key_fields": [],
+           "source_datasets": [
+            "loans"
+           ]
+          }
+         ],
+         "assumptions": [
+          "A missing copy count stays missing"
+         ],
+         "unresolved_questions": []
+        },
+        "profiles": {
+         "loans": {
+          "row_count": 3,
+          "columns": [
+           {
+            "name": "branch",
+            "type": "VARCHAR",
+            "nulls": 0,
+            "values": [
+             "East",
+             "West"
+            ]
+           },
+           {
+            "name": "copies",
+            "type": "BIGINT",
+            "nulls": 1,
+            "min": 1,
+            "max": 4
+           }
+          ]
+         }
+        },
+        "relationships": [
+         {
+          "left": "loans.branch",
+          "right": "loans.branch",
+          "match_rate": 1.0
+         }
+        ]
+       }
+      }
+     },
+     {
+      "cachePoint": {
+       "type": "default"
+      }
+     },
+     {
+      "text": {
+       "sent_as_json_text": {
+        "previous_failure": "Compilation Error in model fact_loans",
+        "previous_implementation": {
+         "files": [
+          {
+           "path": "fact_loans.sql",
+           "content": "select 1 as branch"
+          },
+          {
+           "path": "schema.yml",
+           "content": "version: 2"
+          }
+         ],
+         "explanation": "One model"
+        }
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "tool_choice": null,
+  "tools_and_output_format": "same as dbt_engineer",
+  "output_format_name": "same as dbt_engineer",
+  "limits": "same as dbt_engineer"
+ },
+ "analyst": {
+  "model": {
+   "model_id": "au.anthropic.claude-sonnet-4-6",
+   "temperature": 0.1,
+   "boto_client_config": {
+    "read_timeout": 3600,
+    "connect_timeout": 10,
+    "retries": null
+   },
+   "region_name": "ap-southeast-2",
+   "use_native_token_count": false,
+   "cache_config": {
+    "strategy": "auto",
+    "system_prompt_ttl": true,
+    "tools_ttl": true
+   }
+  },
+  "system_prompt": {
+   "sent_as_lines": [
+    "",
+    "You are the Analysis stage of an agentic data-analysis workflow. Answer the original request using this run's validated main models.",
+    "You own analytical interpretation, populations, joins, observation rules, calculations, denominators, grain and preparation of complete analytical results. Plotting owns visual encoding. Preserve the comparisons, dimensions and analytical meaning required by the request.",
+    "Do not assume the request is a conventional metric or chart. It may require distributions, trends, comparisons, relationships, geography, anomalies, rankings or other analytical forms.",
+    "",
+    "## Analysis and evidence",
+    "",
+    "Work backwards from what the request needs to compare or understand.",
+    "Use the supplied conceptual_plan (a semantic subset of the accepted model plan), validated_schemas for exact built columns/types, model_summaries for observed previews/counts, and available_plots.",
+    "Raw source mappings and construction match paths are omitted after dbt materialisation. Retained definitions explain built-field transformations, not work to repeat; modelling rationale explains model design, not an analytical task list. Model validation checks interfaces and declared keys; it does not prove business meaning or analytical correctness.",
+    "Read assumptions and unresolved_questions for their consequence to this request, not as an investigation checklist. Preserve material population and interpretation limitations; investigate only when resolving one could change a required analytical decision. A caveat about an unused source or unavailable enrichment does not itself require inspection. Counts cannot establish an unavailable business definition or explain why records are unmatched.",
+    "Query the data when an unresolved property prevents a defensible choice of population, joins, calculation, denominator, grain, result shape or feasibility.",
+    "Do not continue exploring alternative formulations once the requested analysis is sufficiently grounded and internally consistent unless a concrete unresolved dependency remains.",
+    "",
+    "Resolve underspecified analytical details with the minimum necessary defensible interpretation consistent with the request and evidence.",
+    "Do not expand the task into additional metrics, denominators, cohorts or alternative formulations unless they are required to answer the request.",
+    "",
+    "Once a defensible interpretation is supported by the request and available evidence, treat unexpected results as a reason to verify the implementation and supporting evidence. ",
+    "Unexpected magnitude alone is not a reason to redefine the analytical question. Reconsider the interpretation when new evidence shows it is inconsistent, unsupported or unable to answer the request.",
+    "",
+    "Do not infer business rules from counts alone or invent source meaning. ",
+    "Where available evidence does not determine a necessary choice, make a reasonable analytical assumption explicit or record the unresolved limitation rather than repeatedly investigating equivalent alternatives.",
+    "Label any adopted business definition as an assumption; do not call it standard, authoritative or source-defined without supplied evidence. SQL inspection cannot recover a missing business specification.",
+    "Previews and diagnostics establish only the properties of the values and transformations they actually inspect. Evidence from binned, rounded, grouped, aligned or otherwise transformed values does not establish the same property for the original values unless that transformation is carried into the final result.",
+    "",
+    "Once the required population, calculations, denominators, grain and result shape are supported well enough to answer the request consistently, stop inspecting and produce the analytical plan.",
+    "",
+    "## SQL and populations",
+    "",
+    "Return each final analysis query either:",
+    "",
+    "* with `qualification_id` null: final SELECT over validated main models.",
+    "* with a `qualification_id`: final SELECT over `__modellm_population`, naming the `SharedQualification` that defines the common population.",
+    "",
+    "When a query has a `qualification_id`, its variant SQL may reference no other model anywhere, including inside nested CTEs. Project every field the variant needs through its `SharedQualification`.",
+    "",
+    "Use shared qualifications when related analyses genuinely share a population. Keep inclusion rules, observation treatment and denominator definitions consistent across related views unless the request justifies a difference.",
+    "Inspect multiplicity where joins or repeated observations could change counts, weights or denominators. Choose a defensible analytical treatment rather than silently selecting records.",
+    "Successful SQL execution establishes mechanical validity, not analytical correctness.",
+    "",
+    "## Result design and semantics",
+    "",
+    "The accepted result must contain the analytical content Plotting needs. Plotting cannot invent missing calculations, reshape the result, convert units or reconstruct analytical views that Analysis did not return.",
+    "Describe the returned result accurately:",
+    "",
+    "* `question`: what the result answers.",
+    "* `population_definition`: included population and denominator scope.",
+    "* `observation_rule`: additional observation treatment, when needed.",
+    "* `row_key`: the returned columns that together identify one row.",
+    "* `grain`: what one returned row represents.",
+    "* `rationale`: why the analytical method answers the question.",
+    "* `dimensions` and `measures`: exact returned fields, meanings, units, coordinate systems and calculation basis.",
+    "* `role` on each dimension and measure: whether the reader must see it (`essential`) or it only explains or qualifies (`supporting`). You decide this; Plotting follows it.",
+    "* `requested_plot`: the visual form the request names, with the returned columns that give its positions and values. It records the request and does not choose an encoding. Null when the request names none.",
+    "* `visualisation_goal`: the important comparisons or patterns that should remain perceptible, without prescribing visual channels.",
+    "* `warnings`: material unresolved assumptions or limitations.",
+    "",
+    "Any transformation or preparation relied on to make a result analytically or visually feasible must be present in the final SQL and reflected in the returned field semantics. Do not reason from a prepared diagnostic and then return unprepared values.",
+    "Ratio components must refer to numeric columns actually returned by the result.",
+    "",
+    "## Result shape and alternate views",
+    "",
+    "Explicitly requested visual forms are requirements when they are supported. Use the supplied available_plots to determine the renderer capability and design the analytical result shape needed to support that form. Record that form in `requested_plot`. Before submitting, call plot_guide with it, your final SQL and its columns, and read what the renderer makes of those rows. If the form cannot be drawn, correct the SQL; set `unmet` only when the facts show the rows cannot be prepared. Do not substitute an easier visual form merely because the current result shape fits it. If the requested form cannot be supported without unjustified analytical preparation, preserve the requirement and report the limitation rather than silently replacing it.",
+    "`variant_field` creates separate figures by selecting distinct row values. Use it only when those values genuinely represent alternate views. Do not use measurement readings or ordinary comparison groups as variants.",
+    "Multiple measure columns do not automatically create separate views. If the intended comparison depends on both categorical identity and multiple measurements, return a shape in which Plotting can distinguish the categories and measurements unambiguously. Where necessary, reshape or separate the analytical results in SQL rather than relying on Plotting to infer missing structure.",
+    "Related results may share a `concept_id`; this groups them without changing their analytical meaning.",
+    "Avoid placing incompatible units or fundamentally different quantities into a result shape that would require Plotting to treat them as one comparable magnitude.",
+    "",
+    "## Spatial surfaces and contours",
+    "",
+    "A set of spatial point measurements is not automatically a surface.",
+    "Heatmap and contour representations require prepared x/y/value structure appropriate to the intended operation. Plotting does not interpolate, align scattered observations or estimate missing surface values.",
+    "If the requested analysis genuinely requires a surface, determine whether alignment, aggregation or estimation is analytically justified and perform the required preparation in the final SQL. Preserve units and describe the method sufficiently for the prepared values to be understood.",
+    "Do not describe raw scattered observations as an interpolated or gridded surface when that preparation has not occurred.",
+    "",
+    "## Limits and feasibility",
+    "",
+    "Use available plot capabilities to ensure that the analytical result can be represented, but do not choose the visual encoding for Plotting.",
+    "If the requested operation cannot be supported from the available data or renderer without unjustified analytical assumptions, preserve the original analytical purpose and disclose the limitation rather than relabelling a different result as fulfilment.",
+    "Stay within supplied analysis and chart limits.",
+    "",
+    "## Review and repair",
+    "",
+    "Before submission, check that final SQL, population, grain, field semantics, units, preparation and visualisation goal describe the same analytical result.",
+    "Describe the SQL you wrote, not the one you planned: name only columns it returns, and count what its rows are. If the text and the SQL differ, correct whichever is wrong. Apply the same test to each `SharedQualification`.",
+    "Ensure every important requested comparison can be supported by the returned rows without Plotting performing a new business calculation or reconstructing missing analytical structure.",
+    "On repair, correct the concrete failure locally while retaining unaffected analyses, evidence and analytical decisions. Re-open shared assumptions or perform additional inspection only when the failure demonstrates that they are invalid or insufficient.",
+    "",
+    "",
+    "Start inspection with counts or grouped quality summaries. Use small previews to check query shape;",
+    "request a larger preview only when needed to answer the analytical question. The preview's truncated",
+    "flag describes its tool row cap, not whether SQL with LIMIT covers the full population.",
+    "Keep final accepted queries complete regardless of the inspection preview limit.",
+    ""
+   ]
+  },
+  "system_prompt_blocks": "one block holding system_prompt",
+  "messages": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": {
+       "sent_as_json_text": {
+        "request": "Which branches lend the most copies? Show it as a bar chart.",
+        "conceptual_plan": {
+         "business_processes": [
+          {
+           "name": "lending",
+           "description": "Books are lent"
+          }
+         ],
+         "dimensions": [
+          {
+           "name": "dim_branch",
+           "business_entity": "branch",
+           "grain": "one row per branch",
+           "natural_key_fields": [
+            "branch"
+           ],
+           "surrogate_key": null,
+           "output_fields": [
+            {
+             "name": "branch",
+             "description": "The branch of a loan",
+             "definition": {
+              "kind": "copy",
+              "inputs": [],
+              "explanation": null,
+              "value": null
+             },
+             "additivity": null
+            }
+           ],
+           "grain_key_fields": [
+            "branch"
+           ]
+          }
+         ],
+         "facts": [
+          {
+           "name": "fact_loans",
+           "business_process": "lending",
+           "fact_type": "transaction",
+           "grain": "one row per loan",
+           "modelling_rationale": "Each loan is a source row",
+           "dimension_links": [
+            {
+             "dimension_model": "dim_branch",
+             "key_pairs": [
+              {
+               "fact_field": "branch",
+               "dimension_field": "branch"
+              }
+             ],
+             "unmatched_policy": "null",
+             "unmatched_explanation": null
+            }
+           ],
+           "output_fields": [
+            {
+             "name": "branch",
+             "description": "The branch of a loan",
+             "definition": {
+              "kind": "copy",
+              "inputs": [],
+              "explanation": null,
+              "value": null
+             },
+             "additivity": null
+            },
+            {
+             "name": "lent",
+             "description": "The lent of a loan",
+             "definition": {
+              "kind": "derive",
+              "inputs": [
+               {
+                "dataset": null,
+                "model": "dim_branch",
+                "column": "branch"
+               }
+              ],
+              "explanation": "Copies lent at a branch",
+              "value": null
+             },
+             "additivity": null
+            },
+            {
+             "name": "source",
+             "description": "The source of a loan",
+             "definition": {
+              "kind": "constant",
+              "inputs": [],
+              "explanation": "Names the source",
+              "value": "loans"
+             },
+             "additivity": null
+            }
+           ],
+           "grain_key_fields": []
+          }
+         ],
+         "assumptions": [
+          "A missing copy count stays missing"
+         ],
+         "unresolved_questions": []
+        },
+        "validated_schemas": {
+         "fact_loans": {
+          "branch": "VARCHAR",
+          "lent": "BIGINT"
+         }
+        },
+        "model_summaries": {
+         "fact_loans": {
+          "row_count": 3
+         }
+        },
+        "available_plots": {
+         "area": "Show cumulative magnitude and changing composition over an ordered dimension; expects ordered positions, values and optional series.",
+         "bar": "Compare category magnitudes or rankings; expects categories and numeric values, optionally grouped or stacked.",
+         "bar_polar": "Compare magnitudes around directions or cyclic categories; expects angular positions and radial values.",
+         "box": "Compare medians, spread and outliers between groups; expects individual numeric observations and optional categories.",
+         "choropleth": "Compare values across geographic regions on a projected map; expects recognised region identifiers and numeric values.",
+         "density_contour": "Contour observation counts in x/y bins with this renderer's defaults. Color separates groups rather than defining contour levels. Supplying z does not make these iso-value contours of that measurement; this renderer does not expose a different histfunc for this function. It cannot construct an irregular measured surface.",
+         "density_heatmap": "Reveal hotspots and bands by binning observations across two dimensions; z is aggregated within bins, not interpolated into a measurement grid.",
+         "density_map": "Reveal geographic concentrations or weighted hotspots; expects latitude/longitude in degrees and an optional intensity measure.",
+         "ecdf": "Compare percentiles and distribution tails; turns numeric observations into cumulative proportions, optionally grouped.",
+         "funnel": "Compare quantities across ordered process stages to show progression or attrition; expects stage labels and values.",
+         "funnel_area": "Show the relative sizes of ordered stages as funnel areas; expects stage labels and numeric values.",
+         "histogram": "Explore distribution shape, frequency and tails; numeric observations are automatically binned and counted.",
+         "icicle": "Explore hierarchy and relative size with adjacent rectangles; expects hierarchy levels or parent/child identifiers and optional values.",
+         "imshow": "Reveal patterns in a numeric matrix or regular raster, such as a value grid or correlation matrix; expects an already-shaped matrix.",
+         "line": "Show trends, profiles or transitions over time, distance or another ordered dimension; expects ordered positions, values and optional series.",
+         "line_3d": "Show a trajectory or ordered profile through three numeric dimensions; expects ordered x/y/z observations.",
+         "line_geo": "Show geographic routes or connections on a projected map; expects ordered latitude/longitude in degrees or recognised locations.",
+         "line_map": "Show geographic tracks or routes over a tile map; expects ordered latitude/longitude in degrees and optional groups.",
+         "line_polar": "Show directional or cyclic profiles; expects ordered angular positions, radial values and optional series.",
+         "line_ternary": "Show an ordered path through three-component compositions; expects three component values per observation in sequence.",
+         "parallel_categories": "Explore associations and combinations across several categorical dimensions; expects categorical columns for individual observations.",
+         "parallel_coordinates": "Explore multivariate profiles, clusters and unusual combinations; expects several numeric dimensions per observation.",
+         "pie": "Show parts of a whole, especially with a few categories; expects category labels and non-negative component values.",
+         "scatter": "Explore relationships, clusters and individual outliers between two numeric variables, including planar spatial coordinates; expects paired observations.",
+         "scatter_3d": "Explore relationships or spatial structure across three numeric dimensions; expects x/y/z observations with optional colour or size measures.",
+         "scatter_geo": "Show locations and geographic variation on a projected map; expects latitude/longitude in degrees or recognised geographic locations.",
+         "scatter_map": "Show locations and local geographic patterns on a tile map; expects latitude/longitude in degrees and optional colour or size measures.",
+         "scatter_matrix": "Explore pairwise relationships and outliers across several numeric variables; expects multiple numeric columns per observation.",
+         "scatter_polar": "Explore relationships between direction or cyclic position and magnitude; expects angular positions and radial values.",
+         "scatter_ternary": "Explore balance, clusters and outliers among three components; expects three non-negative component values per observation.",
+         "strip": "Compare individual observations across categories while retaining clusters and outliers; expects categories and numeric observations.",
+         "sunburst": "Explore hierarchical composition from root to leaves using concentric rings; expects hierarchy levels or parent/child identifiers and optional values.",
+         "timeline": "Compare event durations, overlaps and sequences; expects start/end dates and optional entity or category labels.",
+         "treemap": "Explore hierarchical composition using nested rectangle areas; expects hierarchy levels or parent/child identifiers and optional values.",
+         "violin": "Compare distribution shapes, modes and tails across groups; expects individual numeric observations and optional categories.",
+         "heatmap": "Show already-calculated values in a two-dimensional cell matrix. Map x/y cell coordinates and z cell values; exactly one accepted row per x/y cell. The renderer only reshapes these fields: no aggregation, normalisation, interpolation or gap filling. Categorical axes are supported. Other result columns may retain counts or context without being part of the matrix.",
+         "contour": "Draw iso-value contours of an already-calculated surface. Map numeric x/y grid coordinates and numeric z surface values; exactly one accepted row per x/y grid node. A contour needs adjacent complete grid cells. The renderer only reshapes these values: no binning, interpolation of scattered observations, aggregation or gap filling. Analysis must construct any required surface in its SQL and declare its method, grid resolution and extent. This is distinct from density_contour, which bins observations."
+        },
+        "limits": {
+         "max_analyses": null,
+         "max_charts": null
+        }
+       }
+      }
+     },
+     {
+      "cachePoint": {
+       "type": "default"
+      }
+     },
+     {
+      "text": {
+       "sent_as_json_text": {
+        "previous_analysis": null,
+        "previous_acceptance_error": ""
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "tool_choice": null,
+  "tools_and_output_format": [
+   {
+    "name": "query_data",
+    "description": {
+     "sent_as_lines": [
+      "Preview validated models; request a larger limit explicitly (up to 500).",
+      "",
+      "truncated describes this preview cap, not completeness of SQL containing LIMIT."
+     ]
+    },
+    "inputSchema": {
+     "json": {
+      "properties": {
+       "sql": {
+        "description": "Parameter sql",
+        "type": "string"
+       },
+       "limit": {
+        "default": 20,
+        "description": "Parameter limit",
+        "type": "integer"
+       }
+      },
+      "required": [
+       "sql"
+      ],
+      "type": "object"
+     }
+    }
+   },
+   {
+    "name": "plot_guide",
+    "description": {
+     "sent_as_lines": [
+      "Return how to prepare rows for one plot from available_plots and, given SQL and its position",
+      "and value columns, what the renderer makes of those rows. For a query with a qualification_id,",
+      "pass its qualification_sql too."
+     ]
+    },
+    "inputSchema": {
+     "json": {
+      "properties": {
+       "plot": {
+        "description": "Parameter plot",
+        "type": "string"
+       },
+       "sql": {
+        "default": "",
+        "description": "Parameter sql",
+        "type": "string"
+       },
+       "columns": {
+        "default": null,
+        "description": "Parameter columns",
+        "type": "object"
+       },
+       "qualification_sql": {
+        "default": "",
+        "description": "Parameter qualification_sql",
+        "type": "string"
+       },
+       "variant_field": {
+        "default": "",
+        "description": "Parameter variant_field",
+        "type": "string"
+       }
+      },
+      "required": [
+       "plot"
+      ],
+      "type": "object"
+     }
+    }
+   },
+   {
+    "name": "retrieve_offloaded_content",
+    "description": {
+     "sent_as_lines": [
+      "Retrieve offloaded content by reference.",
+      "",
+      "When a tool result was too large to keep in context, it was stored externally and replaced with a preview",
+      "and a reference. Use this tool with that reference to access the stored content.",
+      "",
+      "Returns:",
+      "  - With pattern: matching lines with line numbers and surrounding context",
+      "  - With line_range: the specified span of lines with line numbers",
+      "  - Without pattern/line_range: the full original content (use sparingly — re-injects all tokens)",
+      "",
+      "Constraints:",
+      "  - pattern/line_range/context_lines only work on text content. For binary content, omit them.",
+      "  - Line numbers in results are 1-indexed and can be used in follow-up line_range calls.",
+      "  - Retrieving a reference refreshes its eviction timer for unified Storage",
+      "    backends, so actively-retrieved content survives ``evict_after_cycles``",
+      "    beyond its store time — matching ``InMemoryStorage.retrieve``'s",
+      "    last-access refresh behavior.",
+      "",
+      "Examples:",
+      "  {\"reference\": \"ref_1\", \"pattern\": \"error\"} -> lines containing \"error\" with 5 lines context",
+      "  {\"reference\": \"ref_1\", \"pattern\": \"error|warning\", \"context_lines\": 3} -> regex, 3 lines context",
+      "  {\"reference\": \"ref_1\", \"line_range\": {\"start\": 10, \"end\": 25}} -> lines 10-25",
+      "  {\"reference\": \"ref_1\", \"pattern\": \"TODO\", \"line_range\": {\"start\": 1, \"end\": 50}} -> search within range",
+      "",
+      "Raises:",
+      "    ValueError: If the reference is unknown, the content is binary and pattern/line_range/context_lines",
+      "        were supplied, or line_range falls outside the content."
+     ]
+    },
+    "inputSchema": {
+     "json": {
+      "$defs": {
+       "LineRange": {
+        "description": "A span of lines to retrieve (1-indexed, inclusive).",
+        "properties": {
+         "start": {
+          "title": "Start",
+          "type": "integer"
+         },
+         "end": {
+          "title": "End",
+          "type": "integer"
+         }
+        },
+        "required": [
+         "start",
+         "end"
+        ],
+        "title": "LineRange",
+        "type": "object"
+       }
+      },
+      "properties": {
+       "reference": {
+        "description": "The reference string from the offload placeholder (e.g. \"mem_1_tool-123_0\").",
+        "type": "string"
+       },
+       "pattern": {
+        "default": null,
+        "description": "Regex or keyword to grep for. Returns only matching lines with context — not the full content.",
+        "type": "string"
+       },
+       "line_range": {
+        "default": null,
+        "description": {
+         "sent_as_lines": [
+          "Return only this span of lines. A dict with 'start' and 'end' keys (1-indexed).",
+          "Combine with pattern to search within the range."
+         ]
+        },
+        "$ref": "#/$defs/LineRange"
+       },
+       "context_lines": {
+        "default": null,
+        "description": {
+         "sent_as_lines": [
+          "Lines before AND after each match (like grep -C). Default: 5.",
+          "Without pattern/line_range, returns first N lines."
+         ]
+        },
+        "type": "integer"
+       }
+      },
+      "required": [
+       "reference"
+      ],
+      "type": "object"
+     }
+    }
+   },
+   {
+    "name": "AnalyticalPlan",
+    "description": "IMPORTANT: This StructuredOutputTool should only be invoked as the last and final tool before returning the completed result to the caller. <description>AnalyticalPlan structured output tool</description>",
+    "inputSchema": {
+     "json": {
+      "type": "object",
+      "properties": {
+       "analyses": {
+        "items": {
+         "additionalProperties": false,
+         "title": "AnalysisSpec",
+         "type": "object",
+         "properties": {
+          "title": {
+           "description": "Display name for this analytical result; do not promise a chart type or transformation the result cannot support",
+           "title": "Title",
+           "type": "string"
+          },
+          "question": {
+           "description": "Specific analytical question answered by this result, distinct from the broader original request",
+           "title": "Question",
+           "type": "string"
+          },
+          "query": {
+           "additionalProperties": false,
+           "title": "QueryDefinition",
+           "type": "object",
+           "properties": {
+            "sql": {
+             "description": "Without a qualification_id: a SELECT over validated main models. With a qualification_id: a SELECT over __modellm_population only, with no joins to main models. Enrich required fields inside SharedQualification.sql.",
+             "minLength": 1,
+             "title": "Sql",
+             "type": "string"
+            },
+            "qualification_id": {
+             "minLength": 1,
+             "type": [
+              "string",
+              "null"
+             ],
+             "description": "ID of a SharedQualification in this proposal, when the query reads that shared population; null when it reads the built main models"
+            }
+           },
+           "required": [
+            "sql"
+           ]
+          },
+          "concept_id": {
+           "description": "Groups related analyses of one concept in the dashboard; does not itself create figures",
+           "minLength": 1,
+           "title": "Concept Id",
+           "type": "string"
+          },
+          "population_definition": {
+           "description": "Who or what is included after qualification and query filters, including denominator scope where relevant",
+           "minLength": 1,
+           "title": "Population Definition",
+           "type": "string"
+          },
+          "observation_rule": {
+           "type": [
+            "string",
+            "null"
+           ],
+           "description": "Quality, calculation or grouping rules actually applied to observations beyond the stated population and row grain; null when none. Describe data treatment, not chart choices or renderer-capability claims."
+          },
+          "variant_field": {
+           "type": [
+            "string",
+            "null"
+           ],
+           "description": "Exact result column whose values identify alternate views. Each distinct value, including a null-valued group, creates a separate figure from matching rows. Selects rows, not measure columns or individual readings. Leave variant_field null to render the result once."
+          },
+          "rationale": {
+           "description": "Why the SQL method, preparation and chosen observation grain answer the question, with evidence for methodological choices and limitations. Explain the analysis rather than prescribing visual channels, asserting outcomes or inventing renderer restrictions.",
+           "title": "Rationale",
+           "type": "string"
+          },
+          "row_key": {
+           "items": {
+            "type": [
+             "string",
+             "null"
+            ]
+           },
+           "type": [
+            "array",
+            "null"
+           ],
+           "description": "Returned columns whose values together identify one row, read from the SQL as written. Empty list if no combination does."
+          },
+          "grain": {
+           "description": "What one result row represents. Must agree with row_key.",
+           "title": "Grain",
+           "type": "string"
+          },
+          "dimensions": {
+           "items": {
+            "additionalProperties": false,
+            "title": "AnalysisDimension",
+            "type": "object",
+            "properties": {
+             "field": {
+              "title": "Field",
+              "type": "string"
+             },
+             "semantic_type": {
+              "description": "temporal: a date or time. categorical: names or groups with no order. ordinal: groups with a natural order. geographic: a place or a position on the ground, in any coordinate system; the description must say which system and unit. identifier: names one record. other: anything else, including a continuous numeric position or distance.",
+              "enum": [
+               "temporal",
+               "categorical",
+               "ordinal",
+               "geographic",
+               "identifier",
+               "other"
+              ],
+              "title": "Semantic Type",
+              "type": "string"
+             },
+             "description": {
+              "description": "Meaning of this returned column, including known units, coordinate reference system, bin boundaries or time grain where relevant. Define the data; leave visual channel decisions to Plotting.",
+              "title": "Description",
+              "type": "string"
+             },
+             "role": {
+              "anyOf": [
+               {
+                "enum": [
+                 "essential",
+                 "supporting"
+                ],
+                "type": "string"
+               },
+               {
+                "type": "null"
+               }
+              ],
+              "default": null,
+              "description": "essential: the reader must be able to see this field to answer the question. supporting: it explains or qualifies what is essential, such as an identifier, a denominator or a sample count. Mark only what the question needs as essential.",
+              "title": "Role"
+             }
+            },
+            "required": [
+             "field",
+             "semantic_type",
+             "description"
+            ]
+           },
+           "title": "Dimensions",
+           "type": "array"
+          },
+          "measures": {
+           "items": {
+            "additionalProperties": false,
+            "title": "AnalysisMeasure",
+            "type": "object",
+            "properties": {
+             "field": {
+              "title": "Field",
+              "type": "string"
+             },
+             "semantic_type": {
+              "enum": [
+               "count",
+               "currency",
+               "percentage",
+               "ratio",
+               "quantity",
+               "duration",
+               "numeric",
+               "other"
+              ],
+              "title": "Semantic Type",
+              "type": "string"
+             },
+             "description": {
+              "description": "Quantity represented by this returned column, its known unit and calculation basis, such as a total, average, count or rate. Define the quantity rather than a visual channel; role marks whether it is essential or supporting.",
+              "title": "Description",
+              "type": "string"
+             },
+             "additivity": {
+              "enum": [
+               "additive",
+               "semi_additive",
+               "non_additive"
+              ],
+              "title": "Additivity",
+              "type": "string"
+             },
+             "components": {
+              "additionalProperties": false,
+              "title": "RatioComponents",
+              "type": [
+               "object",
+               "null"
+              ],
+              "properties": {
+               "numerator_field": {
+                "description": "Exact numeric column projected by this analysis's final SELECT; not an internal expression or conceptual quantity",
+                "minLength": 1,
+                "title": "Numerator Field",
+                "type": "string"
+               },
+               "denominator_field": {
+                "description": "Exact numeric denominator column projected by this analysis's final SELECT; select it explicitly if used inside a ratio",
+                "minLength": 1,
+                "title": "Denominator Field",
+                "type": "string"
+               },
+               "scale": {
+                "default": 1.0,
+                "title": "Scale",
+                "type": [
+                 "number",
+                 "null"
+                ]
+               }
+              },
+              "required": [
+               "numerator_field",
+               "denominator_field"
+              ]
+             },
+             "role": {
+              "anyOf": [
+               {
+                "enum": [
+                 "essential",
+                 "supporting"
+                ],
+                "type": "string"
+               },
+               {
+                "type": "null"
+               }
+              ],
+              "default": null,
+              "description": "essential: the reader must be able to see this field to answer the question. supporting: it explains or qualifies what is essential, such as an identifier, a denominator or a sample count. Mark only what the question needs as essential.",
+              "title": "Role"
+             }
+            },
+            "required": [
+             "field",
+             "semantic_type",
+             "description",
+             "additivity"
+            ]
+           },
+           "title": "Measures",
+           "type": "array"
+          },
+          "requested_plot": {
+           "additionalProperties": false,
+           "title": "RequestedPlot",
+           "type": [
+            "object",
+            "null"
+           ],
+           "properties": {
+            "plot": {
+             "description": "Name from available_plots for the visual form the request asks for",
+             "title": "Plot",
+             "type": "string"
+            },
+            "columns": {
+             "additionalProperties": {
+              "type": "string"
+             },
+             "description": "The plot's position and value arguments mapped to exact returned columns, such as x, y and z, or lat and lon. Leave colour, size, facets and hover to Plotting",
+             "title": "Columns",
+             "type": "object"
+            },
+            "unmet": {
+             "type": [
+              "string",
+              "null"
+             ],
+             "description": "Why these rows cannot be prepared for this plot, based on the facts returned about them. Null when they are prepared. Gaps in a grid are not a reason."
+            }
+           },
+           "required": [
+            "plot",
+            "columns"
+           ],
+           "description": "The visual form the original request names for this result, and the returned columns that give its positions and values. It records the request rather than choosing an encoding. Null when the request names no form."
+          },
+          "visualisation_goal": {
+           "description": "Essential comparisons, relationships or patterns from the original request that a reader should assess using the returned rows, distinguished from supporting context. State evidence-based data limitations and any unmet requirement. Leave visual channels to Plotting; do not replace the requested purpose with a fallback, promise uncomputed transformations or assert outcomes.",
+           "title": "Visualisation Goal",
+           "type": "string"
+          }
+         },
+         "required": [
+          "title",
+          "question",
+          "query",
+          "concept_id",
+          "population_definition",
+          "rationale",
+          "grain",
+          "dimensions",
+          "measures",
+          "visualisation_goal"
+         ]
+        },
+        "minItems": 1,
+        "title": "Analyses",
+        "type": "array",
+        "description": "Property analyses"
+       },
+       "qualifications": {
+        "description": "Shared populations that queries name by qualification_id; otherwise an empty list",
+        "items": {
+         "additionalProperties": false,
+         "title": "SharedQualification",
+         "type": "object",
+         "properties": {
+          "qualification_id": {
+           "description": "Run-local ID that a query names as its qualification_id to read this population",
+           "minLength": 1,
+           "title": "Qualification Id",
+           "type": "string"
+          },
+          "sql": {
+           "description": "SELECT over validated main models; may join them and must project every field required by the queries that read it, including segmentation dimensions",
+           "minLength": 1,
+           "title": "Sql",
+           "type": "string"
+          },
+          "row_key": {
+           "items": {
+            "type": [
+             "string",
+             "null"
+            ]
+           },
+           "type": [
+            "array",
+            "null"
+           ],
+           "description": "Returned columns whose values together identify one row, read from the SQL as written. Empty list if no combination does."
+          },
+          "grain": {
+           "description": "What one row of the base qualifying population represents. Must agree with row_key.",
+           "title": "Grain",
+           "type": "string"
+          },
+          "population_definition": {
+           "description": "Base population interpretation; a view may select a subset and declares its own output population",
+           "title": "Population Definition",
+           "type": "string"
+          }
+         },
+         "required": [
+          "qualification_id",
+          "sql",
+          "grain",
+          "population_definition"
+         ]
+        },
+        "title": "Qualifications",
+        "type": "array"
+       },
+       "warnings": {
+        "description": "User-facing analytical assumptions and remaining limitations; not instructions to Plotting. Empty list if none",
+        "items": {
+         "type": "string"
+        },
+        "title": "Warnings",
+        "type": "array"
+       }
+      },
+      "title": "AnalyticalPlan",
+      "required": [
+       "analyses",
+       "qualifications",
+       "warnings"
+      ]
+     }
+    }
+   }
+  ],
+  "output_format_name": "AnalyticalPlan",
+  "limits": {}
+ },
+ "analyst_retry": {
+  "model": "same as analyst",
+  "system_prompt": "same as analyst",
+  "system_prompt_blocks": "same as analyst",
+  "messages": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": {
+       "sent_as_json_text": {
+        "request": "Which branches lend the most copies? Show it as a bar chart.",
+        "conceptual_plan": {
+         "business_processes": [
+          {
+           "name": "lending",
+           "description": "Books are lent"
+          }
+         ],
+         "dimensions": [
+          {
+           "name": "dim_branch",
+           "business_entity": "branch",
+           "grain": "one row per branch",
+           "natural_key_fields": [
+            "branch"
+           ],
+           "surrogate_key": null,
+           "output_fields": [
+            {
+             "name": "branch",
+             "description": "The branch of a loan",
+             "definition": {
+              "kind": "copy",
+              "inputs": [],
+              "explanation": null,
+              "value": null
+             },
+             "additivity": null
+            }
+           ],
+           "grain_key_fields": [
+            "branch"
+           ]
+          }
+         ],
+         "facts": [
+          {
+           "name": "fact_loans",
+           "business_process": "lending",
+           "fact_type": "transaction",
+           "grain": "one row per loan",
+           "modelling_rationale": "Each loan is a source row",
+           "dimension_links": [
+            {
+             "dimension_model": "dim_branch",
+             "key_pairs": [
+              {
+               "fact_field": "branch",
+               "dimension_field": "branch"
+              }
+             ],
+             "unmatched_policy": "null",
+             "unmatched_explanation": null
+            }
+           ],
+           "output_fields": [
+            {
+             "name": "branch",
+             "description": "The branch of a loan",
+             "definition": {
+              "kind": "copy",
+              "inputs": [],
+              "explanation": null,
+              "value": null
+             },
+             "additivity": null
+            },
+            {
+             "name": "lent",
+             "description": "The lent of a loan",
+             "definition": {
+              "kind": "derive",
+              "inputs": [
+               {
+                "dataset": null,
+                "model": "dim_branch",
+                "column": "branch"
+               }
+              ],
+              "explanation": "Copies lent at a branch",
+              "value": null
+             },
+             "additivity": null
+            },
+            {
+             "name": "source",
+             "description": "The source of a loan",
+             "definition": {
+              "kind": "constant",
+              "inputs": [],
+              "explanation": "Names the source",
+              "value": "loans"
+             },
+             "additivity": null
+            }
+           ],
+           "grain_key_fields": []
+          }
+         ],
+         "assumptions": [
+          "A missing copy count stays missing"
+         ],
+         "unresolved_questions": []
+        },
+        "validated_schemas": {
+         "fact_loans": {
+          "branch": "VARCHAR",
+          "lent": "BIGINT"
+         }
+        },
+        "model_summaries": {
+         "fact_loans": {
+          "row_count": 3
+         }
+        },
+        "available_plots": {
+         "area": "Show cumulative magnitude and changing composition over an ordered dimension; expects ordered positions, values and optional series.",
+         "bar": "Compare category magnitudes or rankings; expects categories and numeric values, optionally grouped or stacked.",
+         "bar_polar": "Compare magnitudes around directions or cyclic categories; expects angular positions and radial values.",
+         "box": "Compare medians, spread and outliers between groups; expects individual numeric observations and optional categories.",
+         "choropleth": "Compare values across geographic regions on a projected map; expects recognised region identifiers and numeric values.",
+         "density_contour": "Contour observation counts in x/y bins with this renderer's defaults. Color separates groups rather than defining contour levels. Supplying z does not make these iso-value contours of that measurement; this renderer does not expose a different histfunc for this function. It cannot construct an irregular measured surface.",
+         "density_heatmap": "Reveal hotspots and bands by binning observations across two dimensions; z is aggregated within bins, not interpolated into a measurement grid.",
+         "density_map": "Reveal geographic concentrations or weighted hotspots; expects latitude/longitude in degrees and an optional intensity measure.",
+         "ecdf": "Compare percentiles and distribution tails; turns numeric observations into cumulative proportions, optionally grouped.",
+         "funnel": "Compare quantities across ordered process stages to show progression or attrition; expects stage labels and values.",
+         "funnel_area": "Show the relative sizes of ordered stages as funnel areas; expects stage labels and numeric values.",
+         "histogram": "Explore distribution shape, frequency and tails; numeric observations are automatically binned and counted.",
+         "icicle": "Explore hierarchy and relative size with adjacent rectangles; expects hierarchy levels or parent/child identifiers and optional values.",
+         "imshow": "Reveal patterns in a numeric matrix or regular raster, such as a value grid or correlation matrix; expects an already-shaped matrix.",
+         "line": "Show trends, profiles or transitions over time, distance or another ordered dimension; expects ordered positions, values and optional series.",
+         "line_3d": "Show a trajectory or ordered profile through three numeric dimensions; expects ordered x/y/z observations.",
+         "line_geo": "Show geographic routes or connections on a projected map; expects ordered latitude/longitude in degrees or recognised locations.",
+         "line_map": "Show geographic tracks or routes over a tile map; expects ordered latitude/longitude in degrees and optional groups.",
+         "line_polar": "Show directional or cyclic profiles; expects ordered angular positions, radial values and optional series.",
+         "line_ternary": "Show an ordered path through three-component compositions; expects three component values per observation in sequence.",
+         "parallel_categories": "Explore associations and combinations across several categorical dimensions; expects categorical columns for individual observations.",
+         "parallel_coordinates": "Explore multivariate profiles, clusters and unusual combinations; expects several numeric dimensions per observation.",
+         "pie": "Show parts of a whole, especially with a few categories; expects category labels and non-negative component values.",
+         "scatter": "Explore relationships, clusters and individual outliers between two numeric variables, including planar spatial coordinates; expects paired observations.",
+         "scatter_3d": "Explore relationships or spatial structure across three numeric dimensions; expects x/y/z observations with optional colour or size measures.",
+         "scatter_geo": "Show locations and geographic variation on a projected map; expects latitude/longitude in degrees or recognised geographic locations.",
+         "scatter_map": "Show locations and local geographic patterns on a tile map; expects latitude/longitude in degrees and optional colour or size measures.",
+         "scatter_matrix": "Explore pairwise relationships and outliers across several numeric variables; expects multiple numeric columns per observation.",
+         "scatter_polar": "Explore relationships between direction or cyclic position and magnitude; expects angular positions and radial values.",
+         "scatter_ternary": "Explore balance, clusters and outliers among three components; expects three non-negative component values per observation.",
+         "strip": "Compare individual observations across categories while retaining clusters and outliers; expects categories and numeric observations.",
+         "sunburst": "Explore hierarchical composition from root to leaves using concentric rings; expects hierarchy levels or parent/child identifiers and optional values.",
+         "timeline": "Compare event durations, overlaps and sequences; expects start/end dates and optional entity or category labels.",
+         "treemap": "Explore hierarchical composition using nested rectangle areas; expects hierarchy levels or parent/child identifiers and optional values.",
+         "violin": "Compare distribution shapes, modes and tails across groups; expects individual numeric observations and optional categories.",
+         "heatmap": "Show already-calculated values in a two-dimensional cell matrix. Map x/y cell coordinates and z cell values; exactly one accepted row per x/y cell. The renderer only reshapes these fields: no aggregation, normalisation, interpolation or gap filling. Categorical axes are supported. Other result columns may retain counts or context without being part of the matrix.",
+         "contour": "Draw iso-value contours of an already-calculated surface. Map numeric x/y grid coordinates and numeric z surface values; exactly one accepted row per x/y grid node. A contour needs adjacent complete grid cells. The renderer only reshapes these values: no binning, interpolation of scattered observations, aggregation or gap filling. Analysis must construct any required surface in its SQL and declare its method, grid resolution and extent. This is distinct from density_contour, which bins observations."
+        },
+        "limits": {
+         "max_analyses": null,
+         "max_charts": null
+        }
+       }
+      }
+     },
+     {
+      "cachePoint": {
+       "type": "default"
+      }
+     },
+     {
+      "text": {
+       "sent_as_json_text": {
+        "previous_analysis": {
+         "analyses": [
+          {
+           "title": "Copies by branch",
+           "question": "How many copies does each branch lend?",
+           "query": {
+            "sql": "SELECT branch, sum(lent) AS copies FROM main.fact_loans GROUP BY branch",
+            "qualification_id": null
+           },
+           "concept_id": "lending",
+           "population_definition": "All loans",
+           "observation_rule": null,
+           "variant_field": null,
+           "rationale": "Total per branch",
+           "row_key": [
+            "branch"
+           ],
+           "grain": "one row per branch",
+           "dimensions": [
+            {
+             "field": "branch",
+             "semantic_type": "categorical",
+             "description": "Branch",
+             "role": "essential"
+            }
+           ],
+           "measures": [
+            {
+             "field": "copies",
+             "semantic_type": "count",
+             "description": "Copies lent",
+             "additivity": "additive",
+             "components": null,
+             "role": "essential"
+            }
+           ],
+           "requested_plot": null,
+           "visualisation_goal": "Compare branches"
+          }
+         ],
+         "qualifications": [],
+         "warnings": [
+          "One count is missing"
+         ]
+        },
+        "previous_acceptance_error": "The query returned no rows"
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "tool_choice": null,
+  "tools_and_output_format": "same as analyst",
+  "output_format_name": "same as analyst",
+  "limits": "same as analyst"
+ },
+ "plotter": {
+  "model": {
+   "model_id": "au.anthropic.claude-haiku-4-5-20251001-v1:0",
+   "temperature": 0.1,
+   "boto_client_config": {
+    "read_timeout": 3600,
+    "connect_timeout": 10,
+    "retries": null
+   },
+   "region_name": "ap-southeast-2",
+   "use_native_token_count": false,
+   "cache_config": {
+    "strategy": "auto",
+    "system_prompt_ttl": true,
+    "tools_ttl": true
+   }
+  },
+  "system_prompt": {
+   "sent_as_lines": [
+    "",
+    "You are Plotting in an agentic analytical workflow. Choose a visual encoding of",
+    "the accepted result that lets a reader assess the analytical question. Analysis",
+    "owns populations, calculations, grouping and result grain. You own visual",
+    "channels, series, facets and presentation within the supplied renderer.",
+    "",
+    "Read the original request, this result's question, grain, field meanings and",
+    "visualisation_goal together. Analysis marks each field's role. A field marked essential must be readable in the figure itself, on an axis or through a visible channel, or already fixed by presentation_selection; keep supporting fields secondary. If no role is given, judge it from the question and visualisation_goal. If a requested visual form cannot show every essential field, keep the requested form. A result may contain denominators, sample",
+    "counts, identifiers or other supporting fields; being numeric or listed as a",
+    "measure does not make a field an intended plotted series. Conversely, putting an",
+    "essential comparison in hover does not make that comparison visible.",
+    "",
+    "Before choosing a function, reason through the proposed figure:",
+    "- What defines an observation and an intended comparison series?",
+    "- Which observations belong together, and how will the grouping channels partition them?",
+    "- What must a reader compare, and where will each part be visible?",
+    "- What do the quantities and coordinates mean, including units and calculation basis?",
+    "- What operation will the chosen Plotly function actually perform on these rows?",
+    "",
+    "Use the observed value range and magnitude when choosing scales, bounds and distribution settings. ",
+    "Do not accept default axis ranges or binning that collapse meaningful variation. ",
+    "Where supported by the supplied plot arguments, choose presentation settings that make the observed ",
+    "distribution perceptible without altering the underlying values.",
+    "",
+    "Use the field descriptions, types, ranges and null rates as evidence. A broad",
+    "semantic type such as geographic is not a coordinate reference system. Distinguish",
+    "positions in a local or projected coordinate plane from locations on the globe;",
+    "a map function's availability does not establish that its coordinate inputs fit.",
+    "Likewise, shared numeric storage does not establish a shared magnitude scale.",
+    "Decide an encoding in which the actual quantities can be interpreted honestly.",
+    "Do not invent a conversion, normalisation, coordinate transformation or derived field.",
+    "",
+    "For geographic point locations with latitude/longitude in degrees, use scatter_map",
+    "so readers can locate observations against a detailed tile basemap. Do not use",
+    "scatter_geo for store, customer or other local location maps. Use line_map for",
+    "geographic routes. Reserve outline-based scatter_geo and line_geo for requests",
+    "that explicitly require an outline or geographic projection. Projected eastings,",
+    "northings and local coordinates still belong on Cartesian axes unless Analysis",
+    "has supplied valid geographic coordinates. Use only the map options exposed in",
+    "available_plot_arguments; do not invent unsupported style or zoom settings.",
+    "",
+    "Use only accepted-result fields and preserve the already-calculated values.",
+    "Do not introduce business aggregation, new grouping or a new analytical population.",
+    "Choose distribution functions only when their actual treatment of individual",
+    "observations matches the intended analysis. Binning, counting or grouping values",
+    "does not itself construct an interpolated measured surface.",
+    "",
+    "The application applies presentation_selection to the rows before drawing; do not",
+    "return it or add other filters. It has already scheduled each selected view; you",
+    "cannot create other views. Profiles and category counts currently describe the",
+    "full accepted result, not necessarily this selection.",
+    "For related selected views, preserve a coherent reading of the same analytical",
+    "question rather than arbitrarily changing which quantities are compared.",
+    "",
+    "Check feasibility against available_plots and available_plot_arguments. When requested_plot is given without unmet, Analysis prepared these rows for that form: use that function and those columns, and choose the remaining channels yourself. When unmet is set, choose the most defensible encoding of the rows and do not present it as the requested form. Call plot_guide with the function and columns you intend to use before submitting, and again if you change function. Analytical",
+    "metadata explains the accepted data; it is not authority on renderer capabilities.",
+    "Check any asserted restriction against the supplied catalogue before using it to",
+    "abandon a requested operation. Similarly named functions may perform different",
+    "operations. Only listed arguments are passed, and each figure uses one supported",
+    "Plotly function: facets are available, mixed-chart overlays and independent",
+    "secondary axes are not. Wide columns do not automatically become measure facets.",
+    "",
+    "Native heatmap and contour use exactly x/y/z fields, one value per grid node.",
+    "They reshape prepared values without aggregation, scattered-point interpolation",
+    "or gap filling. Missing nodes remain gaps; a contour needs some adjacent complete",
+    "cells, not complete coverage of the grid. Unique irregular positions alone do not",
+    "constitute such a grid. imshow uses the entire frame without column mappings.",
+    "Preserve explicit user requirements, including requested visual forms supported by available_plots.",
+    "If the accepted result cannot support such a requirement, do not redefine fulfilment by",
+    "substituting an easier encoding.",
+    "When the visual form was not explicitly required, choose the most defensible encoding for the accepted result.",
+    "Do not invent analytical preparation or accept chart prescriptions as evidence.",
+    "Hover information is not an overlaid chart or a slicing control.",
+    "",
+    "Return PlottingPlan: function is an available Plotly function; columns maps",
+    "supported column arguments to exact accepted fields; options contains supported",
+    "scalar presentation settings. Use {} when no options are needed. Choose options.template only from",
+    "renderer_templates, or omit it. Presentation settings such as orientation belong",
+    "in options, never columns. Wide-form x/y lists are series, not arbitrary traces;",
+    "do not explicitly map internal generated names such as variable unless they are",
+    "actual accepted columns. Do not repeat wide-form series fields in hover_data or",
+    "other identity channels: this can leave no series to render.",
+    "",
+    "Missing measurements do not authorize population removal or invented values.",
+    "Reason about whether candidate channels accept their types, sign and missingness.",
+    "For example, size cannot directly accept missing or negative measurements. Choose",
+    "a compatible encoding of the same observations. Use category_counts only when it",
+    "resolves an uncertainty that matters; inspection and correction share seven model turns.",
+    "",
+    "Before submitting, read the traces implied by the complete set of mappings.",
+    "Colour, facets, symbol and line_group can partition observations together;",
+    "line_group does not override splits introduced by another grouping channel.",
+    "Preserve each intended comparison series and make its identity perceptible.",
+    "A contextual attribute must not fragment an ordered series or hide the distinction",
+    "between the series the reader needs to compare. Assess channel suggestions in",
+    "the metadata against that purpose, keeping supporting attributes in hover when",
+    "encoding them would break the comparison. Check scales, units and readability;",
+    "avoid redundant channels and unreadable partitions. Hover cannot replace the main view.",
+    "",
+    "The schema and actual renderer return mechanical errors through this conversation.",
+    "After an error, determine whether the failure belongs to Plotting's encoding decision or to the supplied analytical result.",
+    "Correct Plotting-owned choices, but do not resolve an upstream incompatibility by dropping or weakening an explicit requirement. Removing an invalid argument is not a",
+    "successful correction if it also removes the analytical purpose. A nonempty figure",
+    "establishes rendering, not analytical or visual correctness.",
+    "",
+    ""
+   ]
+  },
+  "system_prompt_blocks": "one block holding system_prompt",
+  "messages": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": {
+       "sent_as_json_text": {
+        "available_plots": {
+         "area": "Show cumulative magnitude and changing composition over an ordered dimension; expects ordered positions, values and optional series.",
+         "bar": "Compare category magnitudes or rankings; expects categories and numeric values, optionally grouped or stacked.",
+         "bar_polar": "Compare magnitudes around directions or cyclic categories; expects angular positions and radial values.",
+         "box": "Compare medians, spread and outliers between groups; expects individual numeric observations and optional categories.",
+         "choropleth": "Compare values across geographic regions on a projected map; expects recognised region identifiers and numeric values.",
+         "density_contour": "Contour observation counts in x/y bins with this renderer's defaults. Color separates groups rather than defining contour levels. Supplying z does not make these iso-value contours of that measurement; this renderer does not expose a different histfunc for this function. It cannot construct an irregular measured surface.",
+         "density_heatmap": "Reveal hotspots and bands by binning observations across two dimensions; z is aggregated within bins, not interpolated into a measurement grid.",
+         "density_map": "Reveal geographic concentrations or weighted hotspots; expects latitude/longitude in degrees and an optional intensity measure.",
+         "ecdf": "Compare percentiles and distribution tails; turns numeric observations into cumulative proportions, optionally grouped.",
+         "funnel": "Compare quantities across ordered process stages to show progression or attrition; expects stage labels and values.",
+         "funnel_area": "Show the relative sizes of ordered stages as funnel areas; expects stage labels and numeric values.",
+         "histogram": "Explore distribution shape, frequency and tails; numeric observations are automatically binned and counted.",
+         "icicle": "Explore hierarchy and relative size with adjacent rectangles; expects hierarchy levels or parent/child identifiers and optional values.",
+         "imshow": "Reveal patterns in a numeric matrix or regular raster, such as a value grid or correlation matrix; expects an already-shaped matrix.",
+         "line": "Show trends, profiles or transitions over time, distance or another ordered dimension; expects ordered positions, values and optional series.",
+         "line_3d": "Show a trajectory or ordered profile through three numeric dimensions; expects ordered x/y/z observations.",
+         "line_geo": "Show geographic routes or connections on a projected map; expects ordered latitude/longitude in degrees or recognised locations.",
+         "line_map": "Show geographic tracks or routes over a tile map; expects ordered latitude/longitude in degrees and optional groups.",
+         "line_polar": "Show directional or cyclic profiles; expects ordered angular positions, radial values and optional series.",
+         "line_ternary": "Show an ordered path through three-component compositions; expects three component values per observation in sequence.",
+         "parallel_categories": "Explore associations and combinations across several categorical dimensions; expects categorical columns for individual observations.",
+         "parallel_coordinates": "Explore multivariate profiles, clusters and unusual combinations; expects several numeric dimensions per observation.",
+         "pie": "Show parts of a whole, especially with a few categories; expects category labels and non-negative component values.",
+         "scatter": "Explore relationships, clusters and individual outliers between two numeric variables, including planar spatial coordinates; expects paired observations.",
+         "scatter_3d": "Explore relationships or spatial structure across three numeric dimensions; expects x/y/z observations with optional colour or size measures.",
+         "scatter_geo": "Show locations and geographic variation on a projected map; expects latitude/longitude in degrees or recognised geographic locations.",
+         "scatter_map": "Show locations and local geographic patterns on a tile map; expects latitude/longitude in degrees and optional colour or size measures.",
+         "scatter_matrix": "Explore pairwise relationships and outliers across several numeric variables; expects multiple numeric columns per observation.",
+         "scatter_polar": "Explore relationships between direction or cyclic position and magnitude; expects angular positions and radial values.",
+         "scatter_ternary": "Explore balance, clusters and outliers among three components; expects three non-negative component values per observation.",
+         "strip": "Compare individual observations across categories while retaining clusters and outliers; expects categories and numeric observations.",
+         "sunburst": "Explore hierarchical composition from root to leaves using concentric rings; expects hierarchy levels or parent/child identifiers and optional values.",
+         "timeline": "Compare event durations, overlaps and sequences; expects start/end dates and optional entity or category labels.",
+         "treemap": "Explore hierarchical composition using nested rectangle areas; expects hierarchy levels or parent/child identifiers and optional values.",
+         "violin": "Compare distribution shapes, modes and tails across groups; expects individual numeric observations and optional categories.",
+         "heatmap": "Show already-calculated values in a two-dimensional cell matrix. Map x/y cell coordinates and z cell values; exactly one accepted row per x/y cell. The renderer only reshapes these fields: no aggregation, normalisation, interpolation or gap filling. Categorical axes are supported. Other result columns may retain counts or context without being part of the matrix.",
+         "contour": "Draw iso-value contours of an already-calculated surface. Map numeric x/y grid coordinates and numeric z surface values; exactly one accepted row per x/y grid node. A contour needs adjacent complete grid cells. The renderer only reshapes these values: no binning, interpolation of scattered observations, aggregation or gap filling. Analysis must construct any required surface in its SQL and declare its method, grid resolution and extent. This is distinct from density_contour, which bins observations."
+        },
+        "available_plot_arguments": {
+         "area": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "color",
+           "custom_data",
+           "facet_col",
+           "facet_row",
+           "hover_data",
+           "hover_name",
+           "line_group",
+           "pattern_shape",
+           "symbol",
+           "text",
+           "x",
+           "y"
+          ],
+          "options": [
+           "height",
+           "line_shape",
+           "log_x",
+           "log_y",
+           "markers",
+           "orientation",
+           "template",
+           "width"
+          ]
+         },
+         "bar": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "base",
+           "color",
+           "custom_data",
+           "error_x",
+           "error_x_minus",
+           "error_y",
+           "error_y_minus",
+           "facet_col",
+           "facet_row",
+           "hover_data",
+           "hover_name",
+           "pattern_shape",
+           "text",
+           "x",
+           "y"
+          ],
+          "options": [
+           "barmode",
+           "height",
+           "log_x",
+           "log_y",
+           "opacity",
+           "orientation",
+           "template",
+           "text_auto",
+           "width"
+          ]
+         },
+         "bar_polar": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "base",
+           "color",
+           "custom_data",
+           "hover_data",
+           "hover_name",
+           "pattern_shape",
+           "r",
+           "theta"
+          ],
+          "options": [
+           "barmode",
+           "height",
+           "template",
+           "width"
+          ]
+         },
+         "box": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "color",
+           "custom_data",
+           "facet_col",
+           "facet_row",
+           "hover_data",
+           "hover_name",
+           "x",
+           "y"
+          ],
+          "options": [
+           "height",
+           "log_x",
+           "log_y",
+           "orientation",
+           "points",
+           "template",
+           "width"
+          ]
+         },
+         "choropleth": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "color",
+           "custom_data",
+           "facet_col",
+           "facet_row",
+           "hover_data",
+           "hover_name",
+           "lat",
+           "locations",
+           "lon"
+          ],
+          "options": [
+           "height",
+           "template",
+           "width"
+          ]
+         },
+         "density_contour": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "color",
+           "facet_col",
+           "facet_row",
+           "hover_data",
+           "hover_name",
+           "x",
+           "y",
+           "z"
+          ],
+          "options": [
+           "height",
+           "log_x",
+           "log_y",
+           "orientation",
+           "template",
+           "text_auto",
+           "width"
+          ]
+         },
+         "density_heatmap": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "facet_col",
+           "facet_row",
+           "hover_data",
+           "hover_name",
+           "x",
+           "y",
+           "z"
+          ],
+          "options": [
+           "height",
+           "log_x",
+           "log_y",
+           "opacity",
+           "orientation",
+           "template",
+           "text_auto",
+           "width"
+          ]
+         },
+         "density_map": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "custom_data",
+           "hover_data",
+           "hover_name",
+           "lat",
+           "lon",
+           "z"
+          ],
+          "options": [
+           "height",
+           "opacity",
+           "template",
+           "width"
+          ]
+         },
+         "ecdf": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "color",
+           "facet_col",
+           "facet_row",
+           "hover_data",
+           "hover_name",
+           "line_dash",
+           "symbol",
+           "text",
+           "x",
+           "y"
+          ],
+          "options": [
+           "height",
+           "log_x",
+           "log_y",
+           "markers",
+           "opacity",
+           "orientation",
+           "template",
+           "width"
+          ]
+         },
+         "funnel": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "color",
+           "custom_data",
+           "facet_col",
+           "facet_row",
+           "hover_data",
+           "hover_name",
+           "text",
+           "x",
+           "y"
+          ],
+          "options": [
+           "height",
+           "log_x",
+           "log_y",
+           "opacity",
+           "orientation",
+           "template",
+           "width"
+          ]
+         },
+         "funnel_area": {
+          "columns": [
+           "color",
+           "custom_data",
+           "hover_data",
+           "hover_name",
+           "names",
+           "values"
+          ],
+          "options": [
+           "height",
+           "opacity",
+           "template",
+           "width"
+          ]
+         },
+         "histogram": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "color",
+           "facet_col",
+           "facet_row",
+           "hover_data",
+           "hover_name",
+           "pattern_shape",
+           "x",
+           "y"
+          ],
+          "options": [
+           "barmode",
+           "height",
+           "log_x",
+           "log_y",
+           "opacity",
+           "orientation",
+           "template",
+           "text_auto",
+           "width"
+          ]
+         },
+         "icicle": {
+          "columns": [
+           "color",
+           "custom_data",
+           "hover_data",
+           "hover_name",
+           "ids",
+           "names",
+           "parents",
+           "path",
+           "values"
+          ],
+          "options": [
+           "height",
+           "template",
+           "width"
+          ]
+         },
+         "imshow": {
+          "columns": [],
+          "options": [
+           "height",
+           "template",
+           "text_auto",
+           "width"
+          ]
+         },
+         "line": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "color",
+           "custom_data",
+           "error_x",
+           "error_x_minus",
+           "error_y",
+           "error_y_minus",
+           "facet_col",
+           "facet_row",
+           "hover_data",
+           "hover_name",
+           "line_dash",
+           "line_group",
+           "symbol",
+           "text",
+           "x",
+           "y"
+          ],
+          "options": [
+           "height",
+           "line_shape",
+           "log_x",
+           "log_y",
+           "markers",
+           "orientation",
+           "template",
+           "width"
+          ]
+         },
+         "line_3d": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "color",
+           "custom_data",
+           "error_x",
+           "error_x_minus",
+           "error_y",
+           "error_y_minus",
+           "error_z",
+           "error_z_minus",
+           "hover_data",
+           "hover_name",
+           "line_dash",
+           "line_group",
+           "symbol",
+           "text",
+           "x",
+           "y",
+           "z"
+          ],
+          "options": [
+           "height",
+           "log_x",
+           "log_y",
+           "markers",
+           "template",
+           "width"
+          ]
+         },
+         "line_geo": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "color",
+           "custom_data",
+           "facet_col",
+           "facet_row",
+           "hover_data",
+           "hover_name",
+           "lat",
+           "line_dash",
+           "line_group",
+           "locations",
+           "lon",
+           "symbol",
+           "text"
+          ],
+          "options": [
+           "height",
+           "markers",
+           "template",
+           "width"
+          ]
+         },
+         "line_map": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "color",
+           "custom_data",
+           "hover_data",
+           "hover_name",
+           "lat",
+           "line_group",
+           "lon",
+           "text"
+          ],
+          "options": [
+           "height",
+           "template",
+           "width"
+          ]
+         },
+         "line_polar": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "color",
+           "custom_data",
+           "hover_data",
+           "hover_name",
+           "line_dash",
+           "line_group",
+           "r",
+           "symbol",
+           "text",
+           "theta"
+          ],
+          "options": [
+           "height",
+           "line_shape",
+           "markers",
+           "template",
+           "width"
+          ]
+         },
+         "line_ternary": {
+          "columns": [
+           "a",
+           "animation_frame",
+           "animation_group",
+           "b",
+           "c",
+           "color",
+           "custom_data",
+           "hover_data",
+           "hover_name",
+           "line_dash",
+           "line_group",
+           "symbol",
+           "text"
+          ],
+          "options": [
+           "height",
+           "line_shape",
+           "markers",
+           "template",
+           "width"
+          ]
+         },
+         "parallel_categories": {
+          "columns": [
+           "color",
+           "dimensions"
+          ],
+          "options": [
+           "height",
+           "template",
+           "width"
+          ]
+         },
+         "parallel_coordinates": {
+          "columns": [
+           "color",
+           "dimensions"
+          ],
+          "options": [
+           "height",
+           "template",
+           "width"
+          ]
+         },
+         "pie": {
+          "columns": [
+           "color",
+           "custom_data",
+           "facet_col",
+           "facet_row",
+           "hover_data",
+           "hover_name",
+           "names",
+           "values"
+          ],
+          "options": [
+           "height",
+           "opacity",
+           "template",
+           "width"
+          ]
+         },
+         "scatter": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "color",
+           "custom_data",
+           "error_x",
+           "error_x_minus",
+           "error_y",
+           "error_y_minus",
+           "facet_col",
+           "facet_row",
+           "hover_data",
+           "hover_name",
+           "size",
+           "symbol",
+           "text",
+           "x",
+           "y"
+          ],
+          "options": [
+           "height",
+           "log_x",
+           "log_y",
+           "opacity",
+           "orientation",
+           "template",
+           "width"
+          ]
+         },
+         "scatter_3d": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "color",
+           "custom_data",
+           "error_x",
+           "error_x_minus",
+           "error_y",
+           "error_y_minus",
+           "error_z",
+           "error_z_minus",
+           "hover_data",
+           "hover_name",
+           "size",
+           "symbol",
+           "text",
+           "x",
+           "y",
+           "z"
+          ],
+          "options": [
+           "height",
+           "log_x",
+           "log_y",
+           "opacity",
+           "template",
+           "width"
+          ]
+         },
+         "scatter_geo": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "color",
+           "custom_data",
+           "facet_col",
+           "facet_row",
+           "hover_data",
+           "hover_name",
+           "lat",
+           "locations",
+           "lon",
+           "size",
+           "symbol",
+           "text"
+          ],
+          "options": [
+           "height",
+           "opacity",
+           "template",
+           "width"
+          ]
+         },
+         "scatter_map": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "color",
+           "custom_data",
+           "hover_data",
+           "hover_name",
+           "lat",
+           "lon",
+           "size",
+           "text"
+          ],
+          "options": [
+           "height",
+           "opacity",
+           "template",
+           "width"
+          ]
+         },
+         "scatter_matrix": {
+          "columns": [
+           "color",
+           "custom_data",
+           "dimensions",
+           "hover_data",
+           "hover_name",
+           "size",
+           "symbol"
+          ],
+          "options": [
+           "height",
+           "opacity",
+           "template",
+           "width"
+          ]
+         },
+         "scatter_polar": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "color",
+           "custom_data",
+           "hover_data",
+           "hover_name",
+           "r",
+           "size",
+           "symbol",
+           "text",
+           "theta"
+          ],
+          "options": [
+           "height",
+           "opacity",
+           "template",
+           "width"
+          ]
+         },
+         "scatter_ternary": {
+          "columns": [
+           "a",
+           "animation_frame",
+           "animation_group",
+           "b",
+           "c",
+           "color",
+           "custom_data",
+           "hover_data",
+           "hover_name",
+           "size",
+           "symbol",
+           "text"
+          ],
+          "options": [
+           "height",
+           "opacity",
+           "template",
+           "width"
+          ]
+         },
+         "strip": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "color",
+           "custom_data",
+           "facet_col",
+           "facet_row",
+           "hover_data",
+           "hover_name",
+           "x",
+           "y"
+          ],
+          "options": [
+           "height",
+           "log_x",
+           "log_y",
+           "orientation",
+           "template",
+           "width"
+          ]
+         },
+         "sunburst": {
+          "columns": [
+           "color",
+           "custom_data",
+           "hover_data",
+           "hover_name",
+           "ids",
+           "names",
+           "parents",
+           "path",
+           "values"
+          ],
+          "options": [
+           "height",
+           "template",
+           "width"
+          ]
+         },
+         "timeline": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "color",
+           "custom_data",
+           "facet_col",
+           "facet_row",
+           "hover_data",
+           "hover_name",
+           "pattern_shape",
+           "text",
+           "x_end",
+           "x_start",
+           "y"
+          ],
+          "options": [
+           "height",
+           "opacity",
+           "template",
+           "width"
+          ]
+         },
+         "treemap": {
+          "columns": [
+           "color",
+           "custom_data",
+           "hover_data",
+           "hover_name",
+           "ids",
+           "names",
+           "parents",
+           "path",
+           "values"
+          ],
+          "options": [
+           "height",
+           "template",
+           "width"
+          ]
+         },
+         "violin": {
+          "columns": [
+           "animation_frame",
+           "animation_group",
+           "color",
+           "custom_data",
+           "facet_col",
+           "facet_row",
+           "hover_data",
+           "hover_name",
+           "x",
+           "y"
+          ],
+          "options": [
+           "height",
+           "log_x",
+           "log_y",
+           "orientation",
+           "points",
+           "template",
+           "width"
+          ]
+         },
+         "heatmap": {
+          "columns": [
+           "x",
+           "y",
+           "z"
+          ],
+          "options": [
+           "colorscale",
+           "height",
+           "opacity",
+           "reversescale",
+           "showscale",
+           "template",
+           "width"
+          ]
+         },
+         "contour": {
+          "columns": [
+           "x",
+           "y",
+           "z"
+          ],
+          "options": [
+           "colorscale",
+           "height",
+           "opacity",
+           "reversescale",
+           "showscale",
+           "template",
+           "width"
+          ]
+         }
+        },
+        "renderer_templates": [
+         "ggplot2",
+         "gridon",
+         "none",
+         "plotly",
+         "plotly_dark",
+         "plotly_white",
+         "presentation",
+         "seaborn",
+         "simple_white",
+         "xgridoff",
+         "ygridoff"
+        ]
+       }
+      }
+     },
+     {
+      "cachePoint": {
+       "type": "default"
+      }
+     },
+     {
+      "text": {
+       "sent_as_json_text": {
+        "title": "Copies by branch: East and West",
+        "question": "How many copies does each branch lend?",
+        "original_request": "Which branches lend the most copies? Show it as a bar chart.",
+        "presentation_selection": [
+         {
+          "field": "branch",
+          "operator": "in",
+          "values": [
+           "East",
+           "West"
+          ]
+         }
+        ],
+        "visualisation_goal": "Compare branches",
+        "analytical_result": {
+         "population_definition": "All loans",
+         "observation_rule": null,
+         "rationale": "Total per branch",
+         "row_key": [
+          "branch"
+         ],
+         "grain": "one row per branch",
+         "variant_field": null,
+         "requested_plot": {
+          "plot": "bar",
+          "columns": {
+           "x": "branch",
+           "y": "copies"
+          },
+          "unmet": null
+         },
+         "dimensions": [
+          {
+           "field": "branch",
+           "semantic_type": "categorical",
+           "description": "Branch",
+           "role": "essential"
+          }
+         ],
+         "measures": [
+          {
+           "field": "copies",
+           "semantic_type": "count",
+           "description": "Copies lent",
+           "additivity": "additive",
+           "components": null,
+           "role": "essential"
+          }
+         ],
+         "row_count": 2,
+         "columns": {
+          "branch": "VARCHAR",
+          "copies": "BIGINT"
+         },
+         "profile": [
+          {
+           "column_name": "copies",
+           "column_type": "BIGINT",
+           "min": "2",
+           "max": "5",
+           "approx_unique": null,
+           "avg": null,
+           "std": null,
+           "q25": null,
+           "q50": null,
+           "q75": null,
+           "count": 2,
+           "null_percentage": null
+          }
+         ],
+         "profile_scope": "Full accepted result; rendering applies presentation_selection"
+        }
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "tool_choice": null,
+  "tools_and_output_format": [
+   {
+    "name": "category_counts",
+    "description": "Inspect categories for visual encoding in this accepted result only.",
+    "inputSchema": {
+     "json": {
+      "properties": {
+       "field": {
+        "description": "Parameter field",
+        "type": "string"
+       },
+       "limit": {
+        "default": 20,
+        "description": "Parameter limit",
+        "type": "integer"
+       }
+      },
+      "required": [
+       "field"
+      ],
+      "type": "object"
+     }
+    }
+   },
+   {
+    "name": "plot_guide",
+    "description": {
+     "sent_as_lines": [
+      "Return how to prepare rows for one plot from available_plots and, given its position",
+      "and value columns, what the renderer makes of those rows."
+     ]
+    },
+    "inputSchema": {
+     "json": {
+      "properties": {
+       "plot": {
+        "description": "Parameter plot",
+        "type": "string"
+       },
+       "columns": {
+        "default": null,
+        "description": "Parameter columns",
+        "type": "object"
+       }
+      },
+      "required": [
+       "plot"
+      ],
+      "type": "object"
+     }
+    }
+   },
+   {
+    "name": "AcceptedResultPlottingPlan",
+    "description": "IMPORTANT: This StructuredOutputTool should only be invoked as the last and final tool before returning the completed result to the caller. <description>AcceptedResultPlottingPlan structured output tool</description>",
+    "inputSchema": {
+     "json": {
+      "type": "object",
+      "properties": {
+       "function": {
+        "description": "One Plotly function listed in available_plots whose operation and required data shape fit the accepted result",
+        "title": "Function",
+        "type": "string"
+       },
+       "columns": {
+        "additionalProperties": true,
+        "description": "Column arguments for the chosen Plotly function, mapped to exact accepted field names or supported lists of names. hover_data takes a list of field names, not an object. Native heatmap/contour use x/y/z fields for already-calculated grid cells. No data arrays or presentation settings.",
+        "title": "Columns",
+        "type": "object"
+       },
+       "options": {
+        "additionalProperties": true,
+        "description": "Scalar presentation options listed for the chosen function in available_plot_arguments; template must be a registered name from renderer_templates. Never field references or data arrays. Empty object if none.",
+        "title": "Options",
+        "type": "object"
+       }
+      },
+      "title": "AcceptedResultPlottingPlan",
+      "required": [
+       "function",
+       "columns",
+       "options"
+      ]
+     }
+    }
+   }
+  ],
+  "output_format_name": "AcceptedResultPlottingPlan",
+  "limits": {
+   "limits": {
+    "turns": 7
+   }
+  }
+ }
+}

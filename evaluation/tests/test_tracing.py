@@ -204,6 +204,20 @@ def test_a_run_goes_through_the_runner_as_an_experiment(tmp_path, stand_ins, sta
     assert "Sent to Langfuse: 4 score(s)." in text and "trace copy is incomplete" in text
 
 
+def test_what_a_setup_changes_reaches_the_experiment_with_the_sdk(tmp_path, stand_ins, starts, sdk, capsys):
+    (tmp_path / "other.yaml").write_text("agents: {analyst: {turn_limit: 9}}\ngates: {plan_check: no_retry}\n")
+
+    assert main(["run", NAME, "--setup", "other", "--paid"], tmp_path / "scores", tmp_path / "runs",
+                setups=tmp_path) == 0
+    assert "No Langfuse experiment" not in capsys.readouterr().out and len(starts) == 1
+    [workflow] = [span for span in sdk.exporter.get_finished_spans() if span.name == "modellm.workflow"]
+    metadata = json.loads(workflow.attributes[Attribute.EXPERIMENT_METADATA])
+    assert (metadata["setup"], metadata["analyst.turn_limit"]) == ("other", "9")
+    assert metadata["gates.plan_check"] == "no_retry"
+    assert metadata["setup_sha256"] == evaluation_record(tmp_path)["setup"]["sha256"]
+    assert not any(span.attributes.get("langfuse.trace.public") for span in sdk.exporter.get_finished_spans())
+
+
 def test_langfuse_unreachable_before_the_start_runs_once_without_it(tmp_path, stand_ins, starts, monkeypatch,
                                                                     capsys):
     keys(monkeypatch)  # The real client and server calls, to a port where nothing listens.

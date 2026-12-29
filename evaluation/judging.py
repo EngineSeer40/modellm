@@ -10,8 +10,8 @@ from pathlib import Path
 
 from src.points import POINTS
 
-from .scoring import (ERROR, answer_key, data_type_of, keep_first_times, load_method, load_record, make_id,
-                      make_score, method_metadata, open_run, reached, read_scores, scores_path, without_check,
+from .scoring import (ERROR, answer_key, check_name, data_type_of, edit_mark, keep_first_times, load_method,
+                      load_record, make_id, make_score, method_metadata, open_run, reached, read_scores, scores_path, without_check,
                       write_json)
 
 BRIEFS = Path(__file__).parent / "briefs"
@@ -59,7 +59,8 @@ def store_verdict(name: str, folder: Path, verdict: Path, model: str, scores: Pa
     """
     judge = load_judge(name)
     method = load_method(name, judge)
-    run_id = load_record(folder)["run_id"]
+    record = load_record(folder)
+    run_id = record["run_id"]
     files, questions, token = _brief(judge, folder)
     target = _brief_folder(briefs, run_id, name)
     written = {path.name: path.read_bytes() if path.is_file() else None for path in target.glob("*")}
@@ -86,7 +87,7 @@ def store_verdict(name: str, folder: Path, verdict: Path, model: str, scores: Pa
         new.append(make_score(
             identity, score_name, value, data_type_of(value), reason, run=run_id, point=judge.POINT, item=item,
             question=judge.QUESTION, version=judge.VERSION, scorer="judge", model=model, brief_sha256=seen,
-            **method_metadata(method), **more))
+            **method_metadata(method), **edit_mark(record), **more))
 
     for answer in answers:
         add(answer["kind"], answer["key"], answer["item"], answer["answer"], answer["reason"], key=answer["key"],
@@ -102,7 +103,7 @@ def store_verdict(name: str, folder: Path, verdict: Path, model: str, scores: Pa
     before = read_scores(run_id, scores)
     keep_first_times(new, before)
     # Also a part or total it no longer gives: its earlier score at this version goes too.
-    names = {s["name"] for s in [*before, *new] if s["name"].startswith(f"{name}.")}
+    names = {check_name(s) for s in [*before, *new] if s["name"].startswith(f"{name}.")}
     checks = {(score_name, judge.POINT, judge.VERSION) for score_name in names}
     kept = before
     for check in checks:

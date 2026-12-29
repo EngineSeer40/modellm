@@ -41,6 +41,11 @@ class RunState(RunProgress):
     release_settings: NotRequired[dict[str, Any]]
     storage_cleanup: NotRequired[dict[str, Any]]
     cost_experiments: NotRequired[list[str]]
+    setup: NotRequired[dict[str, Any]]
+    setup_changes: NotRequired[dict[str, Any]]
+    gate_firings: NotRequired[list[dict[str, Any]]]
+    stopped_by_check: NotRequired[dict[str, Any]]  # A run that an experiment's check ended on purpose.
+    part_run: NotRequired[dict[str, Any]]  # Only for a run of part of the chain.
     strands_version: NotRequired[str]
     experiment: NotRequired[dict[str, Any]]
     experiment_tracker_error: NotRequired[str]
