@@ -8,8 +8,9 @@ from types import SimpleNamespace
 import duckdb
 import pandas as pd
 import pytest
+from opentelemetry import trace
 
-from src import agents, visualisation
+from src import agents, telemetry, visualisation
 from src.analysis import checked_plan_schema
 from src.config import ReleaseSettings, use_settings
 from src.core.contracts import (AcceptedAnalysisResult, AnalyticalPlan, AnalysisSpec, ConceptualPlan,
@@ -18,6 +19,7 @@ from src.execution import use_budget
 from src.tools.analysis_tools import DuckDBAnalysisTools
 from src.visualisation import PLOT_GUIDES, describe_plot_rows, plot_capabilities
 from local_model import LocalModel
+from test_telemetry import spans  # noqa: F401 (in-memory exporter fixture)
 
 # A regular 3 x 3 layout whose recorded x positions are each slightly off.
 OFFSET = "SELECT a * 10 + b * 0.1 AS x, b * 10 AS y, a + b AS z FROM fact_points"
@@ -76,6 +78,69 @@ def test_offsets_are_returned_with_facts_and_aligned_points_accepted(database, m
     assert "0 of 9 rows are in a complete cell." in returned
     assert "9 distinct x, 3 distinct y." in returned
     assert "Set requested_plot.unmet only if these facts" in returned
+
+
+# Casting the recorded value fails, and DuckDB's message quotes it.
+UNREADABLE = "SELECT CAST(name AS INTEGER) AS x, 1 AS y, 1 AS z FROM fact_secrets"
+VARIANTS = "SELECT a AS x, b AS y, a + b AS z, a AS reading_set FROM fact_points"
+
+
+@pytest.mark.parametrize("proposals, marks", [
+    pytest.param([plan(spec(OFFSET))] * 3,
+                 ["objected=1", "objected=1", "skipped:objections_used=1"], id="objections"),
+    pytest.param([plan(spec(ALIGNED), spec(OFFSET, unmet="Irregular"))],
+                 ["passed=1, skipped:unmet=1"], id="passed-and-unmet"),
+    pytest.param([plan(spec(UNREADABLE))], ["skipped:check_failed:ConversionException=1"], id="check-failed"),
+    pytest.param([plan(spec(VARIANTS, variant_field="reading_set"))],
+                 ["skipped:too_many_charts=1"], id="too-many-charts"),
+    pytest.param([plan(spec(OFFSET).model_copy(update={"requested_plot": None}))],
+                 ["none_requested"], id="none-requested"),
+    pytest.param([plan(spec(OFFSET), spec(UNREADABLE)), plan(spec(ALIGNED))],
+                 ["objected=1, skipped:check_failed:ConversionException=1", "passed=1"], id="mixed"),
+    pytest.param([plan(spec(OFFSET))] * 3, [], id="recording-fails"),
+])
+def test_trace_says_what_the_plot_check_did(database, spans, monkeypatch, proposals, marks):
+    with duckdb.connect(str(database)) as con:
+        con.execute("CREATE TABLE fact_secrets AS SELECT 'uploaded-secret' AS name")
+    submissions = [("AnalyticalPlan", proposal.model_dump()) for proposal in proposals]
+    if not marks:
+        def broken(outcomes):
+            raise RuntimeError("recording broke")
+        monkeypatch.setattr(telemetry, "Counter", broken)
+    models = []
+
+    class FakeBedrockModel(LocalModel):
+        def __init__(self, **kwargs):
+            super().__init__(submissions)
+            self.client = SimpleNamespace(meta=SimpleNamespace(region_name=kwargs["region_name"]))
+            models.append(self)
+
+    monkeypatch.setattr("strands.models.BedrockModel", FakeBedrockModel)
+    conceptual = ConceptualPlan(business_processes=[], dimensions=[], facts=[], assumptions=[],
+                                unresolved_questions=[])
+    settings = ReleaseSettings(max_model_calls=4, max_charts=1)
+    with use_settings(settings), use_budget(settings), \
+            telemetry.stage_span("test-run", "analytical interpretation", attempt=2) as attributes:
+        accepted = agents.analyse("Draw a contour", conceptual, {"fact_points": {}, "fact_secrets": {}}, {},
+                                  lambda *event: None, database, trace_attributes=attributes)
+    with trace.get_tracer(__name__).start_as_current_span("revalidation"):
+        type(accepted).model_validate(accepted)
+
+    # Every submission was used, so each objection still reached the Analyst.
+    assert len(models[0].requests) == len(proposals)
+    finished = {span.context.span_id: span for span in spans.get_finished_spans()}
+    stage = next(span for span in finished.values() if span.name == "analytical interpretation")
+    marked = [span for span in finished.values()
+              if any(key.startswith("modellm.requested_plot_check") for key in span.attributes)]
+    assert [span.name for span in marked] == ["execute_tool AnalyticalPlan"] * len(marks)
+    assert [span.attributes["modellm.requested_plot_check"] for span in marked] == marks
+    for span in marked:
+        assert span.attributes["modellm.attempt"] == 2 and telemetry._export_span(span)
+        above = span
+        while above.parent and above is not stage:
+            above = finished[above.parent.span_id]
+        assert above is stage
+    assert "uploaded-secret" not in "".join(span.attributes["modellm.requested_plot_check"] for span in marked)
 
 
 def test_grid_with_gaps_is_not_refused(database):

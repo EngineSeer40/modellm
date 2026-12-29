@@ -8,7 +8,7 @@ from pathlib import Path
 from .database import connect
 import pandas as pd
 import sqlglot
-from pydantic import model_validator
+from pydantic import PrivateAttr, model_validator
 from sqlglot import exp
 
 from .core import contracts
@@ -19,6 +19,7 @@ from .core.contracts import (
 )
 from .data import identifier
 from .sql_policy import POPULATION_CTE, validate_analysis_sql, validate_variant_sql
+from .telemetry import record_plot_check
 from .visualisation import describe_plot_views, plot_guidance
 
 
@@ -57,11 +58,16 @@ def qualified_statement(qualification_sql: str, variant_sql: str, model_names: l
 
 def plot_objection(con, spec: AnalysisSpec, plan: AnalyticalPlan, model_names: list[str],
                    max_charts: int | None) -> str | None:
-    """Say why the requested plot cannot be drawn from one analysis, or nothing."""
+    """Say why the requested plot cannot be drawn from one analysis, or nothing.
+
+    An empty string means it was not tested: there are more figures than allowed.
+    """
     requested = spec.requested_plot
     frame = con.execute(analysis_statement(spec, plan, model_names)).df()
     found = describe_plot_views(frame, requested.plot, requested.columns, spec.variant_field, max_charts)
-    if found is None or found[2]:
+    if found is None:
+        return ""
+    if found[2]:
         return None
     view, facts, _ = found
     guidance = plot_guidance(requested.plot, facts)
@@ -79,13 +85,17 @@ def checked_plan_schema(database: Path, model_names: list[str], max_charts: int 
 
     # The model sees this class's name and docstring as its tool, so it keeps both as they were.
     class AnalyticalPlan(contracts.AnalyticalPlan):
+        _marked: bool = PrivateAttr(False)
+
         @model_validator(mode="after")
         def requested_plots_draw(self):
             nonlocal objections
-            requested = [spec for spec in self.analyses
-                         if spec.requested_plot and not spec.requested_plot.unmet]
-            if objections >= MAX_PLOT_OBJECTIONS or not requested:
-                return self
+            charted = [spec for spec in self.analyses if spec.requested_plot]
+            requested = [spec for spec in charted if not spec.requested_plot.unmet]
+            outcomes = ["skipped:unmet"] * (len(charted) - len(requested))
+            if objections >= MAX_PLOT_OBJECTIONS:
+                outcomes += ["skipped:objections_used"] * len(requested)
+                requested = []
             messages = []
             for spec in requested:
                 try:
@@ -95,9 +105,17 @@ def checked_plan_schema(database: Path, model_names: list[str], max_charts: int 
                     # Acceptance reports broken SQL; an error raised here would repeat without limit.
                     # Log the type only, because the message can quote uploaded values.
                     logger.warning("Requested plot not checked: %s", type(exc).__name__)
+                    outcomes.append(f"skipped:check_failed:{type(exc).__name__}")
                     continue
                 if message:
                     messages.append(message)
+                    outcomes.append("objected")
+                else:
+                    outcomes.append("passed" if message is None else "skipped:too_many_charts")
+            # Mark the submission only: validating the same object again is not another one.
+            if not self._marked:
+                self._marked = True
+                record_plot_check(outcomes)
             if messages:
                 objections += 1
                 raise ValueError("\n\n".join(messages))

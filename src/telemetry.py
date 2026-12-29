@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+from collections import Counter
 from contextlib import contextmanager
 from collections.abc import Iterator
 from typing import TYPE_CHECKING
@@ -135,6 +136,21 @@ def reject_attempt(message: str) -> None:
     span = trace.get_current_span()
     span.set_attribute("modellm.outcome", "rejected")
     span.set_status(Status(StatusCode.ERROR, message))
+
+
+def record_plot_check(outcomes: list[str]) -> None:
+    """Count what the requested-chart check did, on the step that submitted the plan.
+
+    Outcomes go to the trace, so they never carry uploaded values or error text.
+    """
+    try:
+        span = trace.get_current_span()
+        if span.is_recording():
+            counts = sorted(Counter(outcomes).items())
+            span.set_attribute("modellm.requested_plot_check",
+                               ", ".join(f"{outcome}={count}" for outcome, count in counts) or "none_requested")
+    except Exception:
+        logger.warning("Requested plot check not recorded")
 
 
 def flush_telemetry(timeout_millis: int = 1000) -> None:
