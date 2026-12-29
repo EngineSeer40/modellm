@@ -49,7 +49,7 @@ Show churn rate across age group × current subscription level. Preserve gender 
 
 3. Customer churn across time
 
-I also want to understand customer churn each month and whether promotions are actually helping across our online and store sales.
+I also want to understand customer churn each month across our online and store sales.
 Show the monthly churn across time for online and offline customers and show it on a line graph.
 
 """
