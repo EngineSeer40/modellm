@@ -6,6 +6,9 @@ from src.tools.result_tools import quoted
 
 VERSION = 1
 QUESTION = "Does the declared row_key identify one row?"
+METHOD = {"sources": {}, "own": (
+    "No published method. Our own test of a promise FactFlow's contracts declare: row_key "
+    "identifies one row.")}
 
 
 def evaluate(run):

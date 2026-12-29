@@ -1,3 +1,8 @@
 # Point -> evaluators attached to it (modules in evaluators/).
+models:
+  - unmatched_rows
 results:
   - row_key
+charts:
+  - essential_visible
+  - requested_chart

@@ -1,4 +1,5 @@
-"""Commands: python -m evaluation run <case> [--paid], score <run folder>, and open <run folder or ID>."""
+"""Commands: python -m evaluation run <case> [--paid], score <run folder>, open <run folder or ID>,
+brief <judge> <run>, and verdict <judge> <run> <file> --model <name>."""
 
 import argparse
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 
 from src.telemetry import configure_langfuse
 
+from .judging import BRIEFS, store_verdict, write_brief
 from .running import MAX_COST_USD, RUNS, run_case
 from .scoring import ERROR, SCORES, score
 from .show import find_run, show
@@ -23,14 +25,35 @@ def _score(args, scores: Path) -> int:
         print(f"{about['point']}  {s['name']} v{about['version']}{item}  {answer}  {' '.join(reason.split())}")
     for point in unreached:
         print(f"{point}: never reached by this run, so nothing is scored there")
-    # The scores are saved by now. What Langfuse does with them never changes the exit code.
-    os.environ["MODELLM_LANGFUSE_PUBLIC"] = "false"
-    configure_langfuse()
-    for line in keep_in_step(args.folder, scores, checked=checked):
-        print(line)
+    _send(args.folder, scores, checked)
     if path:
         print(f"Scores: {path}")
     return 1 if any(s["value"] == ERROR for s in new) else 0
+
+
+def _send(folder: Path, scores: Path, checked: set) -> None:
+    # The scores are saved by now. What Langfuse does with them never changes the exit code.
+    os.environ["MODELLM_LANGFUSE_PUBLIC"] = "false"
+    configure_langfuse()
+    for line in keep_in_step(folder, scores, checked=checked):
+        print(line)
+
+
+def _brief(args, scores: Path) -> int:
+    print(f"Brief: {write_brief(args.judge, find_run(args.run), args.briefs)}")
+    return 0
+
+
+def _verdict(args, scores: Path) -> int:
+    folder = find_run(args.run)
+    new, checked, path = store_verdict(args.judge, folder, args.file, args.model, scores, args.briefs)
+    for s in new:
+        about = s["metadata"]
+        item = f"  {about['item']}" if about["item"] else ""
+        print(f"{about['point']}  {s['name']} v{about['version']}{item}  {s['value']}")
+    _send(folder, scores, checked)
+    print(f"Scores: {path}")
+    return 0
 
 
 def _max_cost(text: str) -> float:
@@ -49,7 +72,7 @@ def _open(args, scores: Path) -> int:
 
 
 def main(argv: list[str] | None = None, scores: Path = SCORES, runs: Path = RUNS,
-         dataset: str = DATASET) -> int:
+         dataset: str = DATASET, briefs: Path = BRIEFS) -> int:
     parser = argparse.ArgumentParser(prog="python -m evaluation")
     commands = parser.add_subparsers(required=True)
     # No abbreviations, so that only the whole word --paid spends money.
@@ -69,6 +92,16 @@ def main(argv: list[str] | None = None, scores: Path = SCORES, runs: Path = RUNS
     command = commands.add_parser("open", help="show a run as plain text")
     command.add_argument("run", help="the run's folder, or its ID or the start of it")
     command.set_defaults(handler=_open)
+    command = commands.add_parser("brief", help="write what a judge reads about a finished run")
+    command.add_argument("judge", help="the judge's module name in evaluation/judges")
+    command.add_argument("run", help="the run's folder, or its ID or the start of it")
+    command.set_defaults(handler=_brief, briefs=briefs)
+    command = commands.add_parser("verdict", help="keep a judge's answers as scores")
+    command.add_argument("judge", help="the judge's module name in evaluation/judges")
+    command.add_argument("run", help="the run's folder, or its ID or the start of it")
+    command.add_argument("file", type=Path, help="the judge's answers, as JSON")
+    command.add_argument("--model", required=True, help="the model that judged")
+    command.set_defaults(handler=_verdict, briefs=briefs)
     args = parser.parse_args(argv)
     try:
         return args.handler(args, scores)

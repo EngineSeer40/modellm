@@ -200,7 +200,7 @@ def test_a_paid_run_ends_with_six_points_a_score_for_each_result_and_the_cost(tm
                enumerate(("intake", "plan", "models", "results", "charts", "page"), 1))
     assert "Never reached" not in text and "can't be shown" not in text
     [result] = record["analysis_results"]
-    [passed] = read_scores(record["run_id"], scores)
+    [passed] = [s for s in read_scores(record["run_id"], scores) if s["name"] == "row_key"]
     assert result["rows"] == 72 and passed["metadata"]["item"].startswith(result["result_id"])
     assert passed["value"] == "pass"
     assert "1 conversation," in text and "4 model calls" in text and "1 model call," not in text

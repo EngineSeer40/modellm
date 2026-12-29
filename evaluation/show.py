@@ -344,7 +344,7 @@ SAID = {PLAN: (_modeller_rejected, _assumptions, _open_questions), MODELS: (_dbt
 
 def _scores(scores: list[dict]) -> list[str]:
     """The newest version of each check, then the scores that people and others gave."""
-    lines, checks, others = [], {}, []
+    lines, checks, others, sourced = [], {}, [], set()
     for score in scores:
         version = (score.get("metadata") or {}).get("version")
         if score["source"] == CODE and version is not None:
@@ -360,6 +360,7 @@ def _scores(scores: list[dict]) -> list[str]:
             if question != heading:
                 heading = question
                 lines += _wrap(f"Score from {name} v{newest}: {question}", "  ", "  ")
+                lines += _sources(score["metadata"], sourced)
             if position and answers[position - 1]["value"] == ERROR:
                 lines.append("    What follows was answered before the failed attempt.")
             lines += _answer(score)
@@ -370,6 +371,21 @@ def _scores(scores: list[dict]) -> list[str]:
         lines += _wrap(f"Score from {by}: {score['name']}", "  ", "  ")
         lines += _answer(score)
     return lines
+
+
+def _sources(metadata: dict, shown: set) -> list[str]:
+    """What a method rests on, as it was when the score was made. Said once for all of a judge's parts."""
+    method = metadata.get("method")
+    if method is None:
+        return ["    Sources: not recorded with this score"]
+    if (method, metadata.get("version")) in shown:
+        return []
+    shown.add((method, metadata.get("version")))
+    named = [f"{key.removeprefix('source_')} {value}" for key, value in metadata.items() if key.startswith("source_")]
+    text = "; ".join(named) or metadata.get("sources", "not recorded")
+    if metadata.get("own_choices") == "yes":
+        text += "; our own choices" if not named else "; and our own choices"
+    return _wrap(f"Sources of {method}: {text}", "    ", "  ")
 
 
 def _answer(score: dict) -> list[str]:

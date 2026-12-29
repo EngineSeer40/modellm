@@ -37,6 +37,8 @@ def make_run(folder: Path, results: list[tuple], run_id: str = "run_1") -> Path:
 # A column name that needs quoting, a key given in another case, and a blank in the key.
 GOOD = "SELECT * FROM (VALUES ('a', 1), ('b', 1), (NULL, 1)) AS t(\"The \"\"team\"\"\", month)"
 KEY = ['the "TEAM"', "Month"]
+# What a stand-in method declares.
+OWN = {"sources": {}, "own": "A stand-in for a test."}
 
 
 def test_a_good_key_passes_and_a_copy_with_a_duplicated_row_fails(tmp_path, capsys):
@@ -83,7 +85,7 @@ def test_a_crash_is_an_error_and_other_scores_survive(tmp_path, monkeypatch):
         yield
 
     monkeypatch.setitem(sys.modules, "evaluation.evaluators.crash",
-                        types.SimpleNamespace(VERSION=1, QUESTION="?", evaluate=crash))
+                        types.SimpleNamespace(VERSION=1, METHOD=OWN, QUESTION="?", evaluate=crash))
     config = tmp_path / "evaluators.yaml"
     config.write_text("results: [crash, row_key]\n")
     run = make_run(tmp_path / "run", [(["month"], "SELECT 1 AS month")])
@@ -117,9 +119,11 @@ def test_scores_are_read_back_by_a_new_process_and_replaced_by_version(tmp_path,
         return json.loads(done.stdout)
 
     [first] = read_in_a_new_process()
-    assert set(first) == {"id", "name", "value", "dataType", "comment", "source", "timestamp", "metadata"}
+    assert set(first) == {"id", "name", "value", "dataType", "comment", "source", "timestamp", "metadata",
+                          "declaration"}
     assert (first["id"], first["dataType"], first["source"]) == (before["id"], "CATEGORICAL", "API")
-    assert set(first["metadata"]) == {"run", "point", "item", "question", "version", "scorer"}
+    assert set(first["metadata"]) == {"run", "point", "item", "question", "version", "scorer", "method", "sources",
+                                      "own_choices"}
     assert first["metadata"]["scorer"] == "code"
 
     monkeypatch.setattr("evaluation.evaluators.row_key.VERSION", 2)
@@ -152,7 +156,7 @@ def test_a_check_reads_the_cases_facts(tmp_path, monkeypatch):
         yield None, run.case["facts"]["teams"], run.case["name"]
 
     monkeypatch.setitem(sys.modules, "evaluation.evaluators.teams",
-                        types.SimpleNamespace(VERSION=1, QUESTION="?", evaluate=teams))
+                        types.SimpleNamespace(VERSION=1, METHOD=OWN, QUESTION="?", evaluate=teams))
     config = tmp_path / "evaluators.yaml"
     config.write_text("results: [teams]\n")
     run = make_run(tmp_path / "run", [(["month"], "SELECT 1 AS month")])
@@ -172,7 +176,7 @@ def test_an_error_leaves_the_earlier_answer_and_clears_on_success(tmp_path, monk
             raise RuntimeError("broken evaluator")
 
     monkeypatch.setitem(sys.modules, "evaluation.evaluators.flaky",
-                        types.SimpleNamespace(VERSION=1, QUESTION="?", evaluate=flaky))
+                        types.SimpleNamespace(VERSION=1, METHOD=OWN, QUESTION="?", evaluate=flaky))
     config = tmp_path / "evaluators.yaml"
     config.write_text("results: [flaky]\n")
     run = make_run(tmp_path / "run", [(["month"], "SELECT 1 AS month")])
@@ -214,7 +218,7 @@ def test_one_evaluator_at_two_points_keeps_both_sets(tmp_path, monkeypatch):
         yield from answers
 
     monkeypatch.setitem(sys.modules, "evaluation.evaluators.twice",
-                        types.SimpleNamespace(VERSION=1, QUESTION="?", KIND="judge", DATA_TYPE="TEXT",
+                        types.SimpleNamespace(VERSION=1, METHOD=OWN, QUESTION="?", KIND="judge", DATA_TYPE="TEXT",
                                               evaluate=twice))
     config = tmp_path / "evaluators.yaml"
     config.write_text("intake: [twice]\nresults: [twice]\n")

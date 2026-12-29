@@ -20,6 +20,9 @@ import yaml
 from src.points import CHARTS, INTAKE, MODELS, PAGE, PLAN, POINTS, RESULTS
 
 CONFIG = Path(__file__).parent / "evaluators.yaml"
+SOURCES = Path(__file__).parent / "sources.yaml"
+SOURCE_FIELDS = ("key", "title", "authors", "link", "version", "date_read", "how_much")
+USES = ("as published", "adapted")  # How a method takes something from a source.
 SCORES = Path(__file__).parent / "scores"
 # In a run's folder: what an evaluation run was. It is written when the run starts.
 EVALUATION = "evaluation.json"
@@ -30,6 +33,9 @@ REACHED = {INTAKE: "profiles", PLAN: "plan", MODELS: "model_names", RESULTS: "an
 CODE, PERSON = "API", "ANNOTATION"  # Its source: made here by an evaluator, or by a person.
 ERROR = "error"  # Its value when the evaluator itself failed. No evaluator may answer with it.
 LONGEST = 500  # Characters Langfuse keeps of text. Anything longer is kept whole in the metadata.
+# The most that a metadata value naming a method may be. Langfuse cuts observation metadata at 200 characters; for a
+# score's metadata no limit is documented, so this is the careful choice and not a known one.
+LONGEST_METADATA = 200
 
 
 @dataclass
@@ -80,6 +86,53 @@ def reached(record: dict, point: str) -> bool:
     return value is not None and (point == CHARTS or bool(value))
 
 
+def load_sources(path: Path = SOURCES) -> dict[str, dict]:
+    """Each source by its key."""
+    sources = {}
+    for source in yaml.safe_load(Path(path).read_text(encoding="utf-8")) or []:
+        if set(source) != set(SOURCE_FIELDS) or not all(source.values()):
+            raise ValueError(f"{path}: a source needs {', '.join(SOURCE_FIELDS)} and nothing else: {source}")
+        if source["key"] in sources:
+            raise ValueError(f"{path}: source '{source['key']}' is listed twice")
+        sources[source["key"]] = source
+    return sources
+
+
+def load_method(name: str, module) -> dict:
+    """What a check or judge declares it rests on, checked, with the exact version of each source.
+
+    A missing or unusable declaration is refused, and so is one whose metadata Langfuse might cut.
+    """
+    declared = getattr(module, "METHOD", None)
+    if not isinstance(declared, dict) or set(declared) != {"sources", "own"}:
+        raise ValueError(f"'{name}' doesn't declare its method: METHOD needs 'sources' and 'own'")
+    taken, own, known = declared["sources"], declared["own"], load_sources()
+    if not isinstance(taken, dict) or not isinstance(own, str):
+        raise ValueError(f"'{name}': METHOD needs its sources as a dict and its own choices as text")
+    if not taken and not own.strip():
+        raise ValueError(f"'{name}': a method with no outside source says so in words, under 'own'")
+    sources = {}
+    for key, use in taken.items():
+        if key not in known:
+            raise ValueError(f"'{name}': unknown source '{key}'; expected one of {', '.join(known)}")
+        if not (isinstance(use, dict) and set(use) == {"takes", "use"} and isinstance(use["takes"], str)
+                and use["takes"].strip() and use["use"] in USES):
+            raise ValueError(f"'{name}': source '{key}' needs what it 'takes', in words, and a 'use' that is one of "
+                             f"{', '.join(USES)}")
+        sources[key] = {"version": known[key]["version"], **use}
+    method = {"method": name, "version": module.VERSION, "sources": sources, "own": own.strip()}
+    if long := [key for key, value in method_metadata(method).items() if len(value) > LONGEST_METADATA]:
+        raise ValueError(f"'{name}': longer than the {LONGEST_METADATA} characters allowed: {', '.join(long)}")
+    return method
+
+
+def method_metadata(method: dict) -> dict[str, str]:
+    """What every score says about its method, one short value each. The version is in the metadata already."""
+    sources = {f"source_{key}": f"{source['version']}, {source['use']}" for key, source in method["sources"].items()}
+    return {"method": method["method"], **(sources or {"sources": "none, no published method"}),
+            "own_choices": "yes" if method["own"] else "no"}
+
+
 def load_evaluators(config: Path = CONFIG) -> list[tuple]:
     """(point, name, module) for each attached evaluator. Any unknown name or point is refused."""
     attached = yaml.safe_load(Path(config).read_text(encoding="utf-8")) or {}
@@ -95,6 +148,7 @@ def load_evaluators(config: Path = CONFIG) -> list[tuple]:
                 module.VERSION, module.QUESTION, module.evaluate
             except (ImportError, AttributeError) as error:
                 raise ValueError(f"{config}: unknown evaluator '{name}' ({error})") from error
+            load_method(name, module)
             loaded.append((point, name, module))
     return loaded
 
@@ -120,14 +174,15 @@ def score(folder: Path, scores: Path = SCORES, config: Path = CONFIG,
     run_id = record["run_id"]
     kept, new, unreached, ran = read_scores(run_id, scores), [], [], False
     succeeded = set()
-    # Langfuse updates a score only when both its ID and its time are the same, so the first time is kept.
-    first = {s["id"]: s["timestamp"] for s in kept if "timestamp" in s}
+    before = kept
     for point, name, module in load_evaluators(config):
         if not reached(record, point):
             if point not in unreached:
                 unreached.append(point)
             continue
         ran = True
+        method = load_method(name, module)
+        about_method = method_metadata(method)
         try:
             answers = {}
             # Each evaluator gets its own copy of the record and its own connection.
@@ -139,7 +194,7 @@ def score(folder: Path, scores: Path = SCORES, config: Path = CONFIG,
                         raise ValueError(f"Only an agent and an attempt can be named, not {about}")
                     if value == ERROR or not isinstance(value, (str, int, float)):
                         raise ValueError(f"Not an answer: {value!r}")
-                    key = ["answer", run_id, name, module.VERSION, point, item, about]
+                    key = answer_key(run_id, name, module.VERSION, point, item, about)
                     identity, position = make_id(key), 1
                     while identity in answers:  # The same thing answered twice: both are kept.
                         position += 1
@@ -148,28 +203,28 @@ def score(folder: Path, scores: Path = SCORES, config: Path = CONFIG,
                     if isinstance(value, str) and declared in ("NUMERIC", "BOOLEAN"):
                         declared = "CATEGORICAL"  # "can't tell" and the like: Langfuse refuses a word as a number.
                     answers[identity] = make_score(
-                        identity, name, value, declared or _data_type(value), reason,
+                        identity, name, value, declared or data_type_of(value), reason,
                         run=run_id, point=point, item=item, question=module.QUESTION, version=module.VERSION,
-                        scorer=getattr(module, "KIND", "code"), **about)
+                        scorer=getattr(module, "KIND", "code"), **about_method, **about)
         except Exception as error:
             # Earlier answers stay as they were. Only this check's earlier error is replaced.
             identity = make_id([ERROR, run_id, name, module.VERSION, point])
             failed = make_score(identity, name, ERROR, "CATEGORICAL", f"{type(error).__name__}: {error}",
                             run=run_id, point=point, item=None, question=module.QUESTION, version=module.VERSION,
-                            scorer=getattr(module, "KIND", "code"))
+                            scorer=getattr(module, "KIND", "code"), **about_method)
+            failed["declaration"] = method
             kept = [s for s in kept if s["id"] != identity] + [failed]
             new.append(failed)
         else:
             # This check's answers and error at this point give way to what it says now.
-            check = (CODE, name, point, module.VERSION)
-            kept = [s for s in kept if (s["source"], s["name"], (s.get("metadata") or {}).get("point"),
-                                        (s.get("metadata") or {}).get("version")) != check]
+            kept = without_check(kept, name, point, module.VERSION)
+            if answers:  # Once for them all, as they are always replaced together. Langfuse isn't sent it.
+                next(iter(answers.values()))["declaration"] = method
             kept += answers.values()
             new += answers.values()
             succeeded.add((name, point, module.VERSION))
 
-    for s in new:
-        s["timestamp"] = first.get(s["id"], s["timestamp"])
+    keep_first_times(new, before)
     path = scores_path(run_id, scores)
     if ran:
         write_json(path, kept)
@@ -178,11 +233,30 @@ def score(folder: Path, scores: Path = SCORES, config: Path = CONFIG,
     return new, unreached, path if path.is_file() else None
 
 
+def answer_key(run_id: str, name: str, version: int, point: str, item, about: dict) -> list:
+    """What an answer's ID is made from."""
+    return ["answer", run_id, name, version, point, item, about]
+
+
+def without_check(kept: list[dict], name: str, point: str, version: int) -> list[dict]:
+    """The stored scores but this check's at this point and version, which give way to what it says now."""
+    check = (CODE, name, point, version)
+    return [s for s in kept if (s["source"], s["name"], (s.get("metadata") or {}).get("point"),
+                                (s.get("metadata") or {}).get("version")) != check]
+
+
+def keep_first_times(new: list[dict], before: list[dict]) -> None:
+    """Langfuse updates a score only when both its ID and its time are the same, so the first time is kept."""
+    first = {s["id"]: s["timestamp"] for s in before if "timestamp" in s}
+    for s in new:
+        s["timestamp"] = first.get(s["id"], s["timestamp"])
+
+
 def make_id(parts: list) -> str:
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:32]
 
 
-def _data_type(value) -> str:
+def data_type_of(value) -> str:
     if isinstance(value, bool):  # Before the numbers: True is also an int.
         return "BOOLEAN"
     return "CATEGORICAL" if isinstance(value, str) else "NUMERIC"

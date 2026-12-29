@@ -1,0 +1,44 @@
+# The published work that a check or judge rests on. Each is listed once, and a method names it by its key.
+# `version` is exactly what was read; a web page has none, so it is the date it was read.
+# Titles and authors are as the text read gives them.
+
+- key: jade
+  title: "JADE: Expert-Grounded Dynamic Evaluation for Open-Ended Professional Tasks"
+  authors: [Lanbo Lin, Jiayao Liu, Tianyuan Yang, Li Cai, Yuanwu Xu, Lei Wei, Sicong Xie, Guannan Zhang]
+  link: https://arxiv.org/abs/2602.06486v4
+  version: "arXiv:2602.06486v4"
+  date_read: "2026-12-29"
+  how_much: "In part: only the passages on scoring"
+
+- key: dacomp
+  title: "DAComp: Benchmarking Data Agents across the Full Data Intelligence Lifecycle"
+  authors: [Fangyu Lei, Jinxiang Meng, Yiming Huang, Junjie Zhao, Yitong Zhang, Jianwen Luo, Xin Zou, Ruiyi Yang,
+            Wenbo Shi, Yan Gao, Shizhu He, Zuo Wang, Qian Liu, Yang Wang, Ke Wang, Jun Zhao, Kang Liu]
+  link: https://arxiv.org/abs/2512.04324v1
+  version: "arXiv:2512.04324v1"
+  date_read: "2026-12-29"
+  how_much: "In part: only the passages on scoring"
+
+- key: misleading_charts
+  title: "Making AI Agents Evaluate Misleading Charts without Nudging"
+  authors: [Swaroop Panda]
+  link: https://arxiv.org/abs/2602.05662v1
+  version: "arXiv:2602.05662v1"
+  date_read: "2026-12-29"
+  how_much: "In part: only the passages on scoring"
+
+- key: husain_faq
+  title: "AI Evals: Everything You Need to Know"
+  authors: [Hamel Husain, Shreya Shankar]
+  link: https://hamel.dev/blog/posts/evals-faq/
+  version: "read 2026-12-29"
+  date_read: "2026-12-29"
+  how_much: "In part: only the passages on scoring"
+
+- key: anthropic_evals
+  title: "Demystifying evals for AI agents"
+  authors: [Mikaela Grace, Jeremy Hadfield, Rodrigo Olivares, Jiri De Jonghe]
+  link: https://www.anthropic.com/research/demystifying-evals-for-ai-agents
+  version: "read 2026-12-29"
+  date_read: "2026-12-29"
+  how_much: "In part: only the passages on scoring"

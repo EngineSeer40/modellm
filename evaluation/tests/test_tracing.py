@@ -28,7 +28,7 @@ from evaluation.scoring import read_scores
 from src import agents, telemetry
 
 from .test_run import NAME, forbidden, nothing_billed, only_run, stand_ins  # noqa: F401  (fixtures)
-from .test_scoring import GOOD, KEY, make_run
+from .test_scoring import GOOD, KEY, OWN, make_run
 
 ITEM = f"factflow-cases-{NAME}"
 
@@ -192,7 +192,7 @@ def test_a_run_goes_through_the_runner_as_an_experiment(tmp_path, stand_ins, sta
     assert len(starts) == 3
 
     # Each run's scores went on the item's step, privately, and a copy was kept beside them.
-    [score] = read_scores(record["run_id"], tmp_path / "scores")
+    [score] = [s for s in read_scores(record["run_id"], tmp_path / "scores") if s["name"] == "row_key"]
     sent = sdk.scores[score["id"]]
     assert (sent.observation_id, sent.value) == (f"{task.context.span_id:016x}", score["value"])
     assert record["langfuse_trace_url"].endswith(sent.trace_id)
@@ -201,7 +201,7 @@ def test_a_run_goes_through_the_runner_as_an_experiment(tmp_path, stand_ins, sta
     key = os.environ["LANGFUSE_PUBLIC_KEY"]
     assert key in sdk.returned and key not in saved and "scope.attributes.public_key" not in saved
     assert {"experiment-item-task", "modellm.workflow"} <= {o["name"] for o in copy["observations"]}
-    assert "Sent to Langfuse: 1 score(s)." in text and "trace copy is incomplete" in text
+    assert "Sent to Langfuse: 4 score(s)." in text and "trace copy is incomplete" in text
 
 
 def test_langfuse_unreachable_before_the_start_runs_once_without_it(tmp_path, stand_ins, starts, monkeypatch,
@@ -413,7 +413,7 @@ def traced_run(tmp_path, experiment="series", run_id="run_1"):
 
 def about_dbt(monkeypatch, attempt=1, data_type=None, value=True):
     """An evaluator that names the dbt engineer and an attempt."""
-    module = SimpleNamespace(VERSION=1, QUESTION="Was it right?", DATA_TYPE=data_type,
+    module = SimpleNamespace(VERSION=1, METHOD=OWN, QUESTION="Was it right?", DATA_TYPE=data_type,
                              evaluate=lambda run: [("item", value, "why", {"agent": "dbt engineer",
                                                                           "attempt": attempt})])
     monkeypatch.setattr(scoring, "load_evaluators", lambda config: [("results", "named", module)])
@@ -574,7 +574,7 @@ def test_a_score_file_made_again_deletes_only_what_a_check_no_longer_answers(tmp
     # The file is lost and the check fails: its earlier good answers stay, and only the error is added.
     path.unlink()
     with monkeypatch.context() as broken:
-        module = SimpleNamespace(VERSION=1, QUESTION="?", evaluate=forbidden)
+        module = SimpleNamespace(VERSION=1, METHOD=OWN, QUESTION="?", evaluate=forbidden)
         broken.setattr(scoring, "load_evaluators", lambda config: [("results", "row_key", module)])
         assert rescore(tmp_path, folder) == 1
     assert server.deleted == [] and earlier < set(server.scores)
