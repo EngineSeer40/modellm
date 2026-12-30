@@ -9,6 +9,8 @@ POINT = PAGE
 QUESTION = "Are the page's statements true?"
 ANSWERS = ("yes", "no")
 NO_CLAIM = "no claim"
+YES_IS_GOOD = {"yes": "good", "no": "bad"}
+READS = {"score": "share", "statement": YES_IS_GOOD, "limits": YES_IS_GOOD}
 METHOD = {
     "sources": {
         "jade": {"use": "adapted", "takes": "Small questions, and a 0 to 1 score for the factual claims."},

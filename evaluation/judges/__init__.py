@@ -22,6 +22,9 @@ A question is a dict:
   question whose answers are words.
 Anything else in it is the judge's own: the reader never sees it, and totals() gets it.
 
+Optional: READS, how a comparison reads the answers, by kind (a total's name counts as a kind). Each entry is as an
+evaluator declares it (see ../evaluators/__init__.py). A kind without one is shown and not compared.
+
 Optional: totals(answers), which works out further scores from the checked answers, each its question with "answer",
 "reason" and "evidence" added, and yields (item, name, value, reason). Each is stored as `<judge>.<name>`. The judge
 never gives these.

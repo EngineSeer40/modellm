@@ -36,12 +36,20 @@ def load_judge(name: str):
     return judge
 
 
-def write_brief(name: str, folder: Path, briefs: Path = BRIEFS) -> Path:
-    """Write what the judge reads, replacing any earlier brief. Returns its folder."""
+def cant_judge(name: str, folder: Path) -> str | None:
+    """Why the judge can't be given this run, or None."""
+    try:
+        _brief(load_judge(name), folder)
+    except Exception as error:
+        return f"{type(error).__name__}: {error}"
+
+
+def write_brief(name: str, folder: Path, briefs: Path = BRIEFS, *, target: Path | None = None) -> Path:
+    """Write what the judge reads, replacing any earlier brief. Returns its folder, `target` when one is given."""
     judge = load_judge(name)
     run_id = load_record(folder)["run_id"]
     files, _, _ = _brief(judge, folder)
-    target = _brief_folder(briefs, run_id, name)
+    target = target or _brief_folder(briefs, run_id, name)
     if target.exists():
         shutil.rmtree(target)
     target.mkdir(parents=True)
@@ -51,22 +59,25 @@ def write_brief(name: str, folder: Path, briefs: Path = BRIEFS) -> Path:
 
 
 def store_verdict(name: str, folder: Path, verdict: Path, model: str, scores: Path,
-                  briefs: Path = BRIEFS) -> tuple[list[dict], set, Path]:
+                  briefs: Path = BRIEFS, *, target: Path | None = None,
+                  keep: bool = True) -> tuple[list[dict], set, Path]:
     """Check a verdict file and keep its answers, and any totals, as scores.
 
     Returns the new scores, the judge's checks as (name, point, version), and the score file. The new scores replace
-    all of this judge's at the same version. Nothing is stored unless all of the file is usable.
+    all of this judge's at the same version. Nothing is stored unless all of the file is usable. `target` is the
+    brief's folder, when it isn't the run's own under `briefs`; without `keep`, all is checked and nothing stored.
     """
     judge = load_judge(name)
     method = load_method(name, judge)
     record = load_record(folder)
     run_id = record["run_id"]
     files, questions, token = _brief(judge, folder)
-    target = _brief_folder(briefs, run_id, name)
+    again = "Write the briefs again" if target else f"Run `brief {name}` again"
+    target = target or _brief_folder(briefs, run_id, name)
     written = {path.name: path.read_bytes() if path.is_file() else None for path in target.glob("*")}
     if written != files:
         raise ValueError(f"Nothing stored: the brief in {target} is missing or no longer matches what would be "
-                         f"judged. Run `brief {name}` again and have it judged.")
+                         f"judged. {again} and have it judged.")
     if not model.strip():
         raise ValueError("Nothing stored: the judge's model has no name")
     try:
@@ -109,7 +120,8 @@ def store_verdict(name: str, folder: Path, verdict: Path, model: str, scores: Pa
     for check in checks:
         kept = without_check(kept, *check)
     path = scores_path(run_id, scores)
-    write_json(path, kept + new)
+    if keep:
+        write_json(path, kept + new)
     return new, checks, path
 
 

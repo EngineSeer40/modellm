@@ -1,6 +1,12 @@
 # FactFlow
 
-FactFlow turns a few related data files and a business question into a dimensional data model and a dashboard of charts.
+FactFlow is two parts
+
+- A multi agent pipeline that turns related data files and a analytical question into a dimensional data model, built with DBT and a dashboard of plotly charts.
+
+- A testbed for evaluation methods reproduced or adapted from academic research papers.
+
+Both leverage [Langfuse](https://langfuse.com/) for agent observability and evaluation respectively.
 
 Four AI agents work in sequence, and each one's output is checked before the next starts:
 
@@ -9,7 +15,8 @@ Four AI agents work in sequence, and each one's output is checked before the nex
 3. **Analyst** writes the SQL that answers the question from the tested models.
 4. **Plotter** chooses a chart for each result and draws it.
 
-The app shows what each agent did, what it assumed and what it couldn't settle, alongside the data model and the charts.
+At each stage, the app UI reports on what assumptions were made what each agent did, what it assumed and what it couldn't settle, alongside the data model and the charts.
+
 
 ## Built with
 

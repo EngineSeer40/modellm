@@ -185,7 +185,8 @@ def test_without_paid_nothing_is_written_and_nothing_is_called(tmp_path, monkeyp
         assert stopped.value.code == 2
     # Nor does calling the function behind the command.
     with pytest.raises(ValueError, match="at most 0.75"):
-        running.run_case(NAME, paid=True, max_cost=100, runs=runs, scores=scores)
+        running.run_case(NAME, paid=True, max_cost=100, runs=runs, scores=scores,
+                         spending=tmp_path / "spending.json")
     assert list(tmp_path.iterdir()) == []
 
 

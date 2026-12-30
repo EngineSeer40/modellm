@@ -15,6 +15,11 @@ METHOD says what the method rests on. It is stored with every score, and a modul
 With no outside source, "sources" is empty and "own" says so in words. Changing what a method declares it takes from
 a source means a new VERSION; correcting a typing error doesn't.
 
+Optional: READS, how a comparison reads the answers. Either which answers are good and which bad, such as
+{"pass": "good", "fail": "bad"} (any other answer is neither), or for numbers "higher" or "lower", whichever is
+better, or "share" for a 0 to 1 share where higher is better and a failed run counts as zero. A module without it
+is shown and not compared.
+
 Optional: a fourth value beside an answer, a dict naming the `agent` and `attempt` it is about; DATA_TYPE, the
 answers' Langfuse type when it isn't the Python type's (a word is never sent as NUMERIC or BOOLEAN); and KIND,
 who scores, "code" unless said otherwise, such as "judge".

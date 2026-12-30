@@ -128,6 +128,8 @@ def experiment_metadata(was: dict) -> dict[str, str]:
         "patch": "yes" if was["patch"] else "no",
         "contract_version": str(CONTRACT_VERSION),
     }
+    # What the run is within an experiment. The attempt tells a lost run from the one made in its place.
+    values |= {f"series.{key}": str(value) for key, value in was.get("series", {}).items()}
     return {key: value[:MAX_VALUE] for key, value in values.items()}
 
 

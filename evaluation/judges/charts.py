@@ -8,6 +8,8 @@ VERSION = 1
 POINT = PAGE
 QUESTION = "Are the page's charts right and readable?"
 ANSWERS = ("yes", "no")
+YES_IS_GOOD = {"yes": "good", "no": "bad"}
+READS = {"score": "share", **dict.fromkeys(("figures", "form", "legible", "answered"), YES_IS_GOOD)}
 METHOD = {
     "sources": {
         "jade": {"use": "adapted", "takes": "Small questions, and zero for what depends on a claim that fails its "

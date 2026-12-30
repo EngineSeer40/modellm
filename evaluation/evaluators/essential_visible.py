@@ -4,6 +4,7 @@ from src.core.contracts import upgrade_record
 
 VERSION = 1
 QUESTION = "Is every field marked essential visible on the chart?"
+READS = {"pass": "good", "fail": "bad"}
 METHOD = {"sources": {}, "own": (
     "No published method. Our own test of a promise FactFlow's contracts declare: each field marked "
     "essential is visible.")}

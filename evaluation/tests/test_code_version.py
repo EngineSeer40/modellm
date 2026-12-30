@@ -351,7 +351,8 @@ from evaluation.__main__ import main
 signal.signal(signal.SIGINT, signal.default_int_handler)
 code_version.REPO = Path({str(made["repo"])!r})
 tmp = Path({str(tmp_path)!r})
-main(["run", {NAME!r}, "--paid", "--setup", "other"], tmp / "scores", tmp / "runs", setups=tmp / "setups")
+main(["run", {NAME!r}, "--paid", "--setup", "other"], tmp / "scores", tmp / "runs", setups=tmp / "setups",
+     spending=tmp / "spending.json")
 """)
     # A killed parent can't remove its export, so it is made where the test's files go.
     env = {**os.environ, "TEST_HANG": "1", "PYTHONPATH": str(REPO), "TMPDIR": str(tmp_path)}

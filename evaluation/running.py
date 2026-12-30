@@ -22,11 +22,12 @@ from src.ui.static_demo import single_file
 from src.workflow import run
 from src.workspace import RunWorkspace, atomic_json, validate_submission
 
-from .case import load_case
+from .case import CASES, load_case
 from .code_version import exported
 from .scoring import EVALUATION, score
 from .setup_file import DEFAULT, SETUPS, acting_checks, changed_things, load_code, load_setup, setup_record
 from .show import show
+from .spending import check_writable, counted, total_text
 from .tracing import DATASET, MAX_VALUE, experiment_metadata, keep_in_step, run_as_experiment
 
 RUNS = Path(__file__).parent / "runs"
@@ -85,10 +86,13 @@ def private_tracing() -> None:
     configure_langfuse()
 
 
-def run_case(name: str, *, paid: bool, max_cost: float, runs: Path, scores: Path, experiment: str | None = None,
-             dataset: str = DATASET, setup_name: str | None = None, setups: Path = SETUPS) -> int:
+def run_case(name: str, *, paid: bool, max_cost: float, runs: Path, scores: Path, spending: Path,
+             experiment: str | None = None, dataset: str = DATASET, setup_name: str | None = None,
+             setups: Path = SETUPS, cases: Path = CASES, series: dict | None = None, entered=None) -> int:
+    """An experiment gives `series`, what the run is within it, and `entered`, which is called with the run ID
+    before the first model call can happen. The running total is then the experiment's to say."""
     check_options(max_cost, experiment)
-    case = load_case(name)
+    case = load_case(name, cases)
     runs = Path(runs).resolve()
     settings = run_settings(runs, max_cost)
     validate_submission([(path.name, path.read_bytes()) for path in case.files], case.request, settings)
@@ -102,34 +106,42 @@ def run_case(name: str, *, paid: bool, max_cost: float, runs: Path, scores: Path
             used = version.mark(used)
             version.check(settings, used, case={"name": case.name, "facts": case.facts})
         return _run_case(case, settings, runs, scores, experiment, dataset, setup_name, setup, used, version,
-                         paid=paid, max_cost=max_cost)
+                         paid=paid, max_cost=max_cost, spending=spending, series=series, entered=entered)
 
 
 def _run_case(case, settings, runs, scores, experiment, dataset, setup_name, setup, used, version, *, paid,
-              max_cost) -> int:
+              max_cost, spending, series, entered) -> int:
     name = case.name
     _describe(case, settings, runs, experiment, setup, used)
     if paid is not True:
         lower = "" if max_cost == MAX_COST_USD else f" --max-cost {max_cost}"
         named = "" if experiment is None else f" --experiment {shlex.quote(experiment)}"
         with_setup = "" if setup_name is None else f" --setup {shlex.quote(setup_name)}"
+        print(total_text(spending, max_cost))
         print("\nNothing has been run. To run it for real, which costs money, add --paid:\n"
               f"  uv run --frozen --env-file .env python -m evaluation run {name} --paid{with_setup}{lower}{named}")
         return 0
 
+    if not entered:
+        print(total_text(spending, max_cost))
+    check_writable(spending)
     private_tracing()
     try:
         workspace = RunWorkspace.create(runs)
         experiment = experiment or f"{case.name} {workspace.run_id}"
         # The run's record names no case, and this is written first so an interrupted run can be traced.
-        was = _record_run(workspace.run_dir, case, settings, experiment, used, version)
+        was = _record_run(workspace.run_dir, case, settings, experiment, used, version,
+                          **({"series": series} if series else {}))
         print(f"\nRunning {workspace.run_id}", flush=True)
 
         def begin():
-            if version:
-                return version.run(settings, used, workspace, case.request, files=case.files, case=was["case"])
-            return run(list(case.files), case.request, runs, workspace=workspace, settings=settings, setup=setup,
-                       on_event=progress(time.monotonic()), checks=acting_checks(setup, was["case"]))
+            if entered:
+                entered(workspace.run_id)
+            with counted(spending, workspace, max_cost):
+                if version:
+                    return version.run(settings, used, workspace, case.request, files=case.files, case=was["case"])
+                return run(list(case.files), case.request, runs, workspace=workspace, settings=settings, setup=setup,
+                           on_event=progress(time.monotonic()), checks=acting_checks(setup, was["case"]))
 
         state, runner_problem = experiment_run(
             workspace.run_dir, was, experiment_metadata(was), dataset, begin)
@@ -187,7 +199,7 @@ def _save_page(folder: Path) -> str | None:
 
 
 def _record_run(folder: Path, case, settings: ReleaseSettings, experiment: str, used: dict,
-                version=None) -> dict:
+                version=None, **more) -> dict:
     """What the run was: the case in full, the set-up and the code. No agent is given this file."""
     return write_evaluation(folder, {
         "name": case.name,
@@ -195,7 +207,7 @@ def _record_run(folder: Path, case, settings: ReleaseSettings, experiment: str, 
                   for path in case.files],
         "request": case.request, "data_level": case.data_level, "request_level": case.request_level,
         "strains": case.strains, "set": case.set, "why": case.why, "facts": case.facts,
-    }, settings, experiment, used, version)
+    }, settings, experiment, used, version, **more)
 
 
 def write_evaluation(folder: Path, case: dict | None, settings: ReleaseSettings, experiment: str | None,

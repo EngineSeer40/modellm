@@ -42,3 +42,19 @@
   version: "read 2026-12-29"
   date_read: "2026-12-29"
   how_much: "In part: only the passages on scoring"
+
+- key: miller_error_bars
+  title: "Adding Error Bars to Evals: A Statistical Approach to Language Model Evaluations"
+  authors: [Evan Miller]
+  link: https://arxiv.org/abs/2411.00640v1
+  version: "arXiv:2411.00640v1"
+  date_read: "2026-12-30"
+  how_much: "In part: sections 2.1, 3.1 and 4.2"
+
+- key: dror_significance
+  title: "The Hitchhiker's Guide to Testing Statistical Significance in Natural Language Processing"
+  authors: [Rotem Dror, Gili Baumer, Segev Shlomov, Roi Reichart]
+  link: https://aclanthology.org/P18-1128/
+  version: "read 2026-12-30"
+  date_read: "2026-12-30"
+  how_much: "In part: section 3 of the ACL 2018 paper, P18-1128"

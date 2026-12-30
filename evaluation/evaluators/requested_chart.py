@@ -4,6 +4,8 @@ from .essential_visible import planned_charts
 
 VERSION = 1
 QUESTION = "Is the requested chart drawn, or its absence explained?"
+# A chart not drawn but explained keeps the promise, as the question says.
+READS = {"pass": "good", "unmet": "good", "fail": "bad"}
 METHOD = {"sources": {}, "own": (
     "No published method. Our own test of a promise FactFlow's contracts declare: the requested "
     "chart is drawn, or why not.")}

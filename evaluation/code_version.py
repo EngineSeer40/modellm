@@ -31,6 +31,8 @@ PROBE_SECONDS = 120
 SPARE_SECONDS = 600  # Beyond the run's own time limit, after which its process is killed.
 STOP_SECONDS = 15  # For the process to end once it has been told to.
 LEAVE_SECONDS = 5  # For the process to unwind once its parent is gone.
+# Files that a run's process keeps open too: a series' lock, which then holds until that process has ended.
+HELD: set[int] = set()
 
 
 @dataclass(frozen=True)
@@ -84,8 +86,9 @@ class Version:
             job["part"] = {"start": part.start, "stop": part.stop, "record": part.record, "about": part.about,
                            "accepted": accepted}
         code, state = None, None
+        started, limit = time.monotonic(), settings.run_seconds + SPARE_SECONDS
         try:
-            code = _child(job, self, settings.run_seconds + SPARE_SECONDS)
+            code = _child(job, self, limit)
         finally:
             # Also after Ctrl-C: whatever record there is says which version made it.
             path = workspace.result_path
@@ -95,6 +98,8 @@ class Version:
                 if code is not None and state.get("status") not in ("complete", "failed"):
                     state |= {"status": "failed", "error": "The process running the other version ended early "
                                                            f"(exit code {code})"}
+                    if time.monotonic() - started < limit:  # Not stopped by us for running too long.
+                        state["process_ended_early"] = True
                 state["code_version"] = {**used["code"], "lines": self.lines}
                 atomic_json(path, state)
         return state
@@ -196,7 +201,8 @@ def _child(job: dict, version: Version, seconds: float) -> int:
     Its input pipe stays open while this process wants it: when it closes, also because this process was killed,
     the other one stops.
     """
-    process = subprocess.Popen(_command(), cwd=version.folder, env=_environment(version), stdin=subprocess.PIPE)
+    process = subprocess.Popen(_command(), cwd=version.folder, env=_environment(version), stdin=subprocess.PIPE,
+                               pass_fds=tuple(HELD))
     try:
         process.stdin.write(_line(job))
         process.stdin.flush()
@@ -245,18 +251,22 @@ def _ready(job: dict) -> dict:
         if CONTRACT_VERSION != job["contract"]:
             raise ValueError(f"it has contract {CONTRACT_VERSION}, and what is handed over is contract "
                              f"{job['contract']}")
+    tools = [reference for agent in (job["setup"].get("agents") or {}).values()
+             for reference in (agent.get("replace_tools") or {}).values()]
+    if job["checks"] or any(reference.startswith("evaluation.") for reference in tools):
+        # Checks and tools kept with the evaluation are its code, so today's, loaded without opening the working
+        # folder to other imports.
+        today = REPO / "evaluation"
+        spec = importlib.util.spec_from_file_location("evaluation", today / "__init__.py",
+                                                      submodule_search_locations=[str(today)])
+        sys.modules["evaluation"] = module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
     if job["setup"]:
         from src.setup import Setup
         setup = ready["setup"] = Setup.from_data(job["setup"])
         setup.check_prices(settings.region)
         setup.check_regions(settings.region)
     if job["checks"]:
-        # Checks are evaluation code, so today's, loaded without opening the working folder to other imports.
-        today = REPO / "evaluation"
-        spec = importlib.util.spec_from_file_location("evaluation", today / "__init__.py",
-                                                      submodule_search_locations=[str(today)])
-        sys.modules["evaluation"] = module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
         from evaluation.setup_file import acting_checks
         ready["checks"] = acting_checks(ready["setup"], job["case"])
     folder = Path(job["folder"])

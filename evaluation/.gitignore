@@ -2,3 +2,8 @@
 /scores/
 /traces/
 /briefs/
+# Experiments as sealed at their start, and a sealing that was cut off.
+/series/
+# The running total of paid runs, its lock, and a write that was cut off.
+/spending.json*
+/.spending.json.*

@@ -33,6 +33,7 @@ from .running import (MAX_COST_USD, NAMES, StartOnce, check_options, experiment_
 from .scoring import EVALUATION, edit_mark, load_record, read_database
 from .setup_file import DEFAULT, SETUPS, acting_checks, changed_things, load_code, load_setup, setup_record
 from .show import find_run
+from .spending import check_writable, counted, total_text
 from .tracing import DATASET, MAX_VALUE, experiment_metadata
 
 STARTS = (INTAKE, PLAN, MODELS, RESULTS)
@@ -55,8 +56,10 @@ GATE_AGENTS = {"plan_check": "modeller", "dbt_model_list": "dbt_engineer", "dbt_
 
 
 def run_part(source: str, *, start: str, stop: str = PAGE, paid: bool, max_cost: float = MAX_COST_USD, runs: Path,
-             scores: Path, allow=(), experiment: str | None = None, dataset: str = DATASET,
-             setup_name: str | None = None, setups: Path = SETUPS, edit: Path | None = None) -> int:
+             scores: Path, spending: Path, allow=(), experiment: str | None = None, dataset: str = DATASET,
+             setup_name: str | None = None, setups: Path = SETUPS, edit: Path | None = None,
+             series: dict | None = None, entered=None) -> int:
+    """`series` and `entered` are an experiment's, as `run_case` takes them."""
     check_options(max_cost, experiment)
     if start not in STARTS or stop not in POINTS or POINTS.index(stop) <= POINTS.index(start):
         raise ValueError(f"A run can start at {', '.join(STARTS)} and stop at a later point, "
@@ -73,11 +76,12 @@ def run_part(source: str, *, start: str, stop: str = PAGE, paid: bool, max_cost:
             used = version.mark(used)
         return _run_part(source, settings, setup, used, version, start=start, stop=stop, paid=paid,
                          max_cost=max_cost, runs=runs, scores=scores, allow=allow, experiment=experiment,
-                         dataset=dataset, setup_name=setup_name, edit=edit)
+                         dataset=dataset, setup_name=setup_name, edit=edit, spending=spending,
+                         series=series, entered=entered)
 
 
 def _run_part(source, settings, setup, used, version, *, start, stop, paid, max_cost, runs, scores, allow,
-              experiment, dataset, setup_name, edit) -> int:
+              experiment, dataset, setup_name, edit, spending, series, entered) -> int:
     folder = find_run(source).resolve()
     edited = None if edit is None else load_edit(edit)
     given = _read_source(folder, start, used, settings, allow, edited)
@@ -95,10 +99,14 @@ def _run_part(source, settings, setup, used, version, *, start, stop, paid, max_
         words += [word for name in allow for word in ("--allow", name)]
         words += ["--paid"] + ([] if max_cost == MAX_COST_USD else ["--max-cost", str(max_cost)])
         words += [] if experiment is None else ["--experiment", experiment]
+        print(total_text(spending, max_cost))
         print("\nNothing has been run. To run it for real, which costs money, add --paid:\n"
               f"  uv run --frozen --env-file .env python -m evaluation {shlex.join(words)}")
         return 0
 
+    if not entered:
+        print(total_text(spending, max_cost))
+    check_writable(spending)
     private_tracing()
     try:
         files = _file_hashes(folder)
@@ -114,17 +122,21 @@ def _run_part(source, settings, setup, used, version, *, start, stop, paid, max_
             (workspace.run_dir / "edit.yaml").write_text(edited["text"], encoding="utf-8")
         was = write_evaluation(workspace.run_dir, case, settings, experiment, used, version, part_run={
             "source": about["source"], "start": start, "stop": stop, "allowed": about["allowed"],
-            **({"edits": about["edits"]} if "edits" in about else {})})
+            **({"edits": about["edits"]} if "edits" in about else {})},
+            **({"series": series} if series else {}))
         print(f"\nRunning {workspace.run_id}", flush=True)
         part = PartOfChain(start, stop, record, about, accepted)
 
         def begin():
-            if version:
-                state = version.run(settings, used, workspace, record["request"], case=case, part=part)
-                state.setdefault("part_run", about)  # It may have ended before its record said so.
-            else:
-                state = run([], record["request"], runs, workspace=workspace, settings=settings, setup=setup,
-                            part=part, on_event=progress(time.monotonic()), checks=acting_checks(setup, case))
+            if entered:
+                entered(workspace.run_id)
+            with counted(spending, workspace, max_cost):
+                if version:
+                    state = version.run(settings, used, workspace, record["request"], case=case, part=part)
+                    state.setdefault("part_run", about)  # It may have ended before its record said so.
+                else:
+                    state = run([], record["request"], runs, workspace=workspace, settings=settings, setup=setup,
+                                part=part, on_event=progress(time.monotonic()), checks=acting_checks(setup, case))
             _prove_unchanged(workspace, state, folder, files)
             return state
 
@@ -161,11 +173,12 @@ def _read_source(folder: Path, start: str, used: dict, settings: ReleaseSettings
     was = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     before = record.get("part_run") or {}
     allowed = dict(before.get("allowed", {}))  # A label stays with what is inherited.
+    needed = {}  # Those this start needs itself, apart from the inherited ones.
 
     def need(name: str, why: str) -> None:
         if name not in allow:
             refuse(f"{why}. To use it anyway, and have the run say so, add --allow {name}")
-        allowed[name] = why
+        allowed[name] = needed[name] = why
 
     points = POINTS[:POINTS.index(start) + 1]
     fields = [key for point in points for key in CROSSED[point]]
@@ -253,7 +266,7 @@ def _read_source(folder: Path, start: str, used: dict, settings: ReleaseSettings
         refuse(f"its database has no table {', '.join(missing)}")
     return {
         "record": record, "inherited": inherited, "analysis": analysis, "case": was.get("case"),
-        "made_with": made_with, "allowed": allowed, "handed": handed, "edits": edits, "edit": this,
+        "made_with": made_with, "allowed": allowed, "needed": needed, "handed": handed, "edits": edits, "edit": this,
         # What went wrong in the source's making goes with what is inherited from it.
         "marked": [why if why.startswith("inherited: ") else f"inherited: run {record['run_id']}: {why}"
                    for why in before.get("marked", [])],
