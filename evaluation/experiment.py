@@ -33,7 +33,7 @@ from .code_version import exported
 from .judging import load_judge
 from .part_run import AGENT_AT, ALLOWED, GATE_AGENTS, STARTS, _file_hashes, _made_with, _read_source, _sha256
 from .running import MAX_COST_USD, NAMES, RUNS, code_state, run_settings
-from .scoring import EVALUATION, load_evaluators, load_record
+from .scoring import EVALUATION, is_simulated, load_evaluators, load_record
 from .setup_file import (LONGEST_NAME, SETUPS, _Loader, changed_things, load_check, load_code, load_setup,
                          load_setup_and_data, read_yaml, setup_from_data, setup_record)
 from .show import find_run
@@ -435,6 +435,8 @@ def _setups(data: dict, chosen, start, root: Path, settings, refuse) -> dict[str
                 code = body.pop("code", None)
                 setup = setup_from_data(body, root, refuse)
                 written = {**body, **({"code": code} if code else {})}
+            if setup.provider:
+                raise ValueError(f"it names the provider {setup.provider}. An experiment is made of Bedrock runs only")
             setup.check_prices(settings.region)
             setup.check_regions(settings.region)
             used = setup_record(name, setup, settings)
@@ -635,13 +637,13 @@ def methods_of(named: tuple) -> list[list[str]]:
 
 
 def _earlier(runs: Path) -> dict[str, list[list[dict]]]:
-    """For each case, what each agent used in every finished run of it."""
+    """For each case, what each agent used in every finished run of it on Bedrock."""
     found: dict = {}
     for path in sorted(Path(runs).glob(f"*/{EVALUATION}")):
         try:
             case = json.loads(path.read_text(encoding="utf-8"))["case"]["name"]
             record = load_record(path.parent)
-            if record.get("status") in ("complete", "failed"):
+            if record.get("status") in ("complete", "failed") and not is_simulated(record.get("setup")):
                 found.setdefault(case, []).append(record["usage"]["agents"])
         except (OSError, ValueError, KeyError, TypeError):
             continue  # Not a run of a case, or one that can't be read: nothing to go by.

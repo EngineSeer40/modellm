@@ -18,6 +18,7 @@ import duckdb
 import yaml
 
 from src.points import CHARTS, INTAKE, MODELS, PAGE, PLAN, POINTS, RESULTS
+from src.providers import SIMULATED_PROVIDER
 
 CONFIG = Path(__file__).parent / "evaluators.yaml"
 SOURCES = Path(__file__).parent / "sources.yaml"
@@ -113,6 +114,18 @@ def edit_mark(record: dict) -> dict:
     """What every score of a run that rests on an edited handoff says in its metadata; nothing for other runs."""
     edits = (record.get("part_run") or {}).get("edits")
     return {"edited": ", ".join(edit["sha256"] for edit in edits)} if edits else {}
+
+
+def is_simulated(recorded_setup: dict | None) -> bool:
+    """Whether a run's model calls are answered by Claude Code in place of Bedrock. `recorded_setup` is the setup as
+    it is recorded: `setup` in a run's record, or the `content` of a setup's record before the run."""
+    return (recorded_setup or {}).get("provider") == SIMULATED_PROVIDER
+
+
+def run_mark(record: dict) -> dict:
+    """What every score of a run says in its metadata about the run itself, whoever or whatever gave the score."""
+    simulated = {"simulated": SIMULATED_PROVIDER} if is_simulated(record.get("setup")) else {}
+    return {**edit_mark(record), **simulated}
 
 
 def check_name(score: dict) -> str:
@@ -216,7 +229,7 @@ def score(folder: Path, scores: Path = SCORES, config: Path = CONFIG,
     """
     record = load_record(folder)
     run_id = record["run_id"]
-    mark = edit_mark(record)
+    mark = run_mark(record)
     kept, new, unreached, ran = read_scores(run_id, scores), [], [], False
     succeeded = set()
     before = kept

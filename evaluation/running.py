@@ -1,6 +1,7 @@
 """Send one case through the app, score it and open it. This is the only command that can spend money.
 
-Without --paid nothing is written, no client is made and no agent is called.
+Without --paid or --simulated nothing is written, no client is made and no agent is called. A simulated run has
+Claude Code answer in place of Bedrock: it costs no money and isn't entered in the running total.
 """
 
 import hashlib
@@ -10,11 +11,13 @@ import shutil
 import subprocess
 import tempfile
 import time
-from contextlib import suppress
+from contextlib import nullcontext, suppress
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 from src.config import DEFAULT_MODEL, DEFAULT_PLOTTING_MODEL, ReleaseSettings, boolean
+from src.providers import SIMULATED_PROVIDER, get_provider
 from src.setup import STAGE_AGENTS, Setup
 from src.telemetry import configure_langfuse, flush_telemetry
 from src.ui.saved_run import load_saved_run
@@ -24,7 +27,7 @@ from src.workspace import RunWorkspace, atomic_json, validate_submission
 
 from .case import CASES, load_case
 from .code_version import exported
-from .scoring import EVALUATION, score
+from .scoring import EVALUATION, is_simulated, score
 from .setup_file import DEFAULT, SETUPS, acting_checks, changed_things, load_code, load_setup, setup_record
 from .show import show
 from .spending import check_writable, counted, total_text
@@ -34,6 +37,8 @@ RUNS = Path(__file__).parent / "runs"
 REPO = Path(__file__).parents[1]
 NAMES = {"modeller": "Modeller", "dbt_engineer": "dbt engineer", "analyst": "Analyst", "plotter": "Plotter"}
 ESTIMATE = "about USD 0.22 for the call centre case (measured once, 28 December 2026)"
+SIMULATED_COST = ("simulated, so no price: it uses your Claude plan's allowance and no Bedrock money, and nothing is "
+                  "added to the running total")
 # These replace whatever the environment says. --max-cost can only lower the first.
 MAX_COST_USD = 0.75
 LIMITS = dict(
@@ -79,6 +84,21 @@ def check_options(max_cost: float, experiment: str | None) -> None:
         raise ValueError(f"The experiment name must have 1 to {MAX_VALUE} characters")
 
 
+def choose_provider(setup: Setup, settings: ReleaseSettings, *, paid: bool, simulated: bool) -> Setup:
+    """The setup that is used and recorded: --simulated names the simulated provider in it. Refuses flags that
+    disagree, and what the provider named can't answer, before anything is made."""
+    if paid and simulated:
+        raise ValueError("--paid and --simulated can't both be given")
+    if paid and setup.provider:
+        raise ValueError(f"The setup names the provider {setup.provider}, which is simulated: give --simulated, "
+                         "not --paid")
+    if simulated:
+        setup = replace(setup, provider=SIMULATED_PROVIDER)
+    if setup.provider:  # Bedrock's checks are made by the command itself and by the run.
+        get_provider(setup.provider).check(setup, settings)
+    return setup
+
+
 def private_tracing() -> None:
     """The app's default set-up and a private trace, for this process only."""
     os.environ.pop("MODELLM_COST_EXPERIMENTS", None)
@@ -87,7 +107,7 @@ def private_tracing() -> None:
 
 
 def run_case(name: str, *, paid: bool, max_cost: float, runs: Path, scores: Path, spending: Path,
-             experiment: str | None = None, dataset: str = DATASET, setup_name: str | None = None,
+             simulated: bool = False, experiment: str | None = None, dataset: str = DATASET, setup_name: str | None = None,
              setups: Path = SETUPS, cases: Path = CASES, series: dict | None = None, entered=None) -> int:
     """An experiment gives `series`, what the run is within it, and `entered`, which is called with the run ID
     before the first model call can happen. The running total is then the experiment's to say."""
@@ -100,31 +120,38 @@ def run_case(name: str, *, paid: bool, max_cost: float, runs: Path, scores: Path
     setup = load_setup(chosen, setups)
     setup.check_prices(settings.region)
     setup.check_regions(settings.region)
+    setup = choose_provider(setup, settings, paid=paid, simulated=simulated)
     used = setup_record(chosen, setup, settings)
     with exported(load_code(chosen, setups), setups) as version:
         if version:
             used = version.mark(used)
             version.check(settings, used, case={"name": case.name, "facts": case.facts})
         return _run_case(case, settings, runs, scores, experiment, dataset, setup_name, setup, used, version,
-                         paid=paid, max_cost=max_cost, spending=spending, series=series, entered=entered)
+                         paid=paid, simulated=simulated, max_cost=max_cost, spending=spending, series=series,
+                         entered=entered)
 
 
 def _run_case(case, settings, runs, scores, experiment, dataset, setup_name, setup, used, version, *, paid,
-              max_cost, spending, series, entered) -> int:
+              simulated, max_cost, spending, series, entered) -> int:
     name = case.name
     _describe(case, settings, runs, experiment, setup, used)
-    if paid is not True:
+    free = is_simulated(used["content"])
+    if paid is not True and simulated is not True:
         lower = "" if max_cost == MAX_COST_USD else f" --max-cost {max_cost}"
         named = "" if experiment is None else f" --experiment {shlex.quote(experiment)}"
         with_setup = "" if setup_name is None else f" --setup {shlex.quote(setup_name)}"
-        print(total_text(spending, max_cost))
-        print("\nNothing has been run. To run it for real, which costs money, add --paid:\n"
-              f"  uv run --frozen --env-file .env python -m evaluation run {name} --paid{with_setup}{lower}{named}")
+        if not free:
+            print(total_text(spending, max_cost))
+        how, flag = (("simulated, which uses your Claude plan and no Bedrock money", "--simulated") if free
+                     else ("for real, which costs money", "--paid"))
+        print(f"\nNothing has been run. To run it {how}, add {flag}:\n"
+              f"  uv run --frozen --env-file .env python -m evaluation run {name} {flag}{with_setup}{lower}{named}")
         return 0
 
-    if not entered:
-        print(total_text(spending, max_cost))
-    check_writable(spending)
+    if not free:
+        if not entered:
+            print(total_text(spending, max_cost))
+        check_writable(spending)
     private_tracing()
     try:
         workspace = RunWorkspace.create(runs)
@@ -137,7 +164,7 @@ def _run_case(case, settings, runs, scores, experiment, dataset, setup_name, set
         def begin():
             if entered:
                 entered(workspace.run_id)
-            with counted(spending, workspace, max_cost):
+            with nullcontext() if free else counted(spending, workspace, max_cost):
                 if version:
                     return version.run(settings, used, workspace, case.request, files=case.files, case=was["case"])
                 return run(list(case.files), case.request, runs, workspace=workspace, settings=settings, setup=setup,
@@ -286,17 +313,19 @@ Files: {', '.join(path.name for path in case.files)}
 Request: {case.request}
 Setup: {used["name"]} ({"differs" if changed else "nothing differs"} from the default){differs}
 Models (region {settings.region}):{models}
-{limits_text(settings)}
-Estimated cost: {ESTIMATE}
+{limits_text(settings, is_simulated(used["content"]))}
+Estimated cost: {SIMULATED_COST if is_simulated(used["content"]) else ESTIMATE}
 Run goes to: {runs}/<new run ID>
 Experiment: {experiment or f'{case.name} <new run ID>'}
 {trace_text()}""")
 
 
-def limits_text(settings: ReleaseSettings) -> str:
+def limits_text(settings: ReleaseSettings, simulated: bool = False) -> str:
     mib = 1024**2
+    cost = ("none is counted, as the run is simulated" if simulated
+            else f"USD {settings.max_cost_usd} (no model call starts once the reported cost reaches this)")
     return f"""Limits:
-  cost USD {settings.max_cost_usd} (no model call starts once the reported cost reaches this)
+  cost {cost}
   {settings.run_seconds} seconds, {settings.max_model_calls} model calls, \
 {settings.max_output_tokens} output tokens a call, {settings.max_analyses} analyses, {settings.max_charts} charts
   uploads: {settings.max_file_bytes // mib} MiB a file, {settings.max_upload_bytes // mib} MiB in all, \

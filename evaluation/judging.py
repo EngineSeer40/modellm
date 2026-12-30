@@ -10,9 +10,9 @@ from pathlib import Path
 
 from src.points import POINTS
 
-from .scoring import (ERROR, answer_key, check_name, data_type_of, edit_mark, keep_first_times, load_method,
-                      load_record, make_id, make_score, method_metadata, open_run, reached, read_scores, scores_path, without_check,
-                      write_json)
+from .scoring import (ERROR, answer_key, check_name, data_type_of, keep_first_times, load_method, load_record, make_id,
+                      make_score, method_metadata, open_run, reached, read_scores, run_mark, scores_path,
+                      without_check, write_json)
 
 BRIEFS = Path(__file__).parent / "briefs"
 INSTRUCTIONS = "instructions.md"  # In a brief, beside the judge's own files.
@@ -98,7 +98,7 @@ def store_verdict(name: str, folder: Path, verdict: Path, model: str, scores: Pa
         new.append(make_score(
             identity, score_name, value, data_type_of(value), reason, run=run_id, point=judge.POINT, item=item,
             question=judge.QUESTION, version=judge.VERSION, scorer="judge", model=model, brief_sha256=seen,
-            **method_metadata(method), **edit_mark(record), **more))
+            **method_metadata(method), **run_mark(record), **more))
 
     for answer in answers:
         add(answer["kind"], answer["key"], answer["item"], answer["answer"], answer["reason"], key=answer["key"],

@@ -18,6 +18,7 @@ from .config import current_settings
 from .execution import current_budget
 from .setup import current_setup
 from .context_cost import COST_EXPERIMENT_STAGES, configured_cost_experiments, tool_result_offload_plugins
+from .providers import get_provider
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -28,19 +29,6 @@ class InvocationLimitError(RuntimeError):
 
 def configured_model_id(stage: str | None = None) -> str:
     return current_setup().model_id(stage, current_settings())
-
-
-def automatic_tool_choice_model(model_class):
-    """Adapt the public SDK stream API for models rejecting forced tool choice.
-
-    Preserve SDK structured-output retries/validators and all message/cache blocks.
-    Only the transport's tool choice changes, including the SDK's end-turn fallback.
-    """
-    class AutomaticToolChoiceModel(model_class):
-        async def stream(self, *args, tool_choice=None, **kwargs):
-            async for event in super().stream(*args, tool_choice={"auto": {}}, **kwargs):
-                yield event
-    return AutomaticToolChoiceModel
 
 
 def fingerprints(prompt, system_prompt: str, tools: dict, output_format: dict) -> dict[str, str]:
@@ -76,14 +64,11 @@ async def _invoke(
 
     if cache_policy == "disabled" and explicit_checkpoint(prompt):
         raise ValueError("Disabled cache policy cannot receive explicit cache checkpoints")
-    from botocore.config import Config
     from strands import Agent
-    from strands.models import BedrockModel, CacheConfig
     from strands.tools.structured_output.structured_output_tool import StructuredOutputTool
 
     experiments = configured_cost_experiments(cost_experiments)
     model_id = configured_model_id(stage)
-    sonnet_55 = "anthropic.claude-sonnet-5-5" in model_id
     sonnet_5 = model_id.split("anthropic.")[-1] in {"claude-sonnet-5", "claude-sonnet-5-5"}
     nova_reasoning = "amazon.nova-2-lite" in model_id
     cache_enabled = cache_policy != "disabled" and (stage in {
@@ -100,21 +85,22 @@ async def _invoke(
     budget = current_budget()
     remaining = budget.remaining_seconds() if budget else None
     read_seconds = min(settings.read_seconds, max(1, int(remaining))) if remaining else settings.read_seconds
-    model_class = automatic_tool_choice_model(BedrockModel) if sonnet_55 else BedrockModel
-    model = model_class(
+    model = get_provider(current_setup().provider).build(
         model_id=model_id,
+        region=settings.region,
         # Sonnet 5 and 5.5 reject non-default sampling; retain default adaptive thinking.
-        **({} if sonnet_5 else {"temperature": 0.1}),
-        boto_client_config=Config(read_timeout=read_seconds, connect_timeout=10,
-                                  retries={"total_max_attempts": 1} if settings.prod else None),
-        region_name=settings.region,
-        use_native_token_count=False,
-        **({"max_tokens": settings.max_output_tokens} if settings.max_output_tokens else {}),
-        **({"cache_config": CacheConfig(strategy="auto", tools_ttl=True)} if cache_enabled else {}),
-        **({"additional_request_fields": {
-            "reasoningConfig": {"type": "enabled", "maxReasoningEffort": "low"},
-        }} if nova_reasoning else {}),
+        temperature=None if sonnet_5 else 0.1,
+        max_tokens=settings.max_output_tokens,
+        read_seconds=read_seconds,
+        single_attempt=settings.prod,
+        cache=cache_enabled,
+        low_reasoning=nova_reasoning,
     )
+    def call_record() -> dict:
+        """What a provider adds to the record of its call. Bedrock adds nothing."""
+        own = getattr(model, "call_record", None)
+        return {"call_record": dict(own)} if isinstance(own, dict) else {}
+
     started = time.monotonic()
     call_id = uuid.uuid4().hex[:12]
     offload_directory = context_directory / call_id if context_directory else None
@@ -138,6 +124,7 @@ async def _invoke(
         "reasoning_effort": "low" if nova_reasoning else "high (provider default)" if sonnet_5 else None,
         "prompt_cache": {"enabled": cache_enabled, "ttl": "5m" if cache_enabled else None},
         **call_context,
+        **call_record(),
     })
     if nova_reasoning:
         emit(stage, "reasoning_status", "Extended reasoning enabled (low); Nova redacts its reasoning text",
@@ -219,7 +206,7 @@ async def _invoke(
         category = "transport" if any(word in error.lower() for word in ("timeout", "timed out", "connection", "throttl")) else "invocation"
         emit(stage, "model_failure", error,
              {"call_id": call_id, "model_id": model_id, "category": category, "elapsed_seconds": time.monotonic() - started,
-              "status": "failed", "tool_calls": len(seen_tools)})
+              "status": "failed", "tool_calls": len(seen_tools), **call_record()})
         raise
     flush_stream()
     if final is not None and str(getattr(final, "stop_reason", "")).startswith("limit_"):
@@ -227,7 +214,7 @@ async def _invoke(
         emit(stage, "model_failure", error, {
             "call_id": call_id, "model_id": model_id, "category": "invocation_limit",
             "status": "failed", "limits": limits,
-            "elapsed_seconds": time.monotonic() - started, "tool_calls": len(seen_tools),
+            "elapsed_seconds": time.monotonic() - started, "tool_calls": len(seen_tools), **call_record(),
         })
         raise InvocationLimitError(error)
     if final is None or final.structured_output is None:
@@ -235,7 +222,7 @@ async def _invoke(
         emit(stage, "model_failure", error, {
             "call_id": call_id, "model_id": model_id,
             "category": "structured_output", "status": "failed",
-            "elapsed_seconds": time.monotonic() - started, "tool_calls": len(seen_tools),
+            "elapsed_seconds": time.monotonic() - started, "tool_calls": len(seen_tools), **call_record(),
         })
         raise RuntimeError(error)
     usage = {}
@@ -248,7 +235,8 @@ async def _invoke(
         stage,
         "model_call",
         f"{model_id} completed in {time.monotonic() - started:.1f}s",
-        {"call_id": call_id, "model_id": model_id, "status": "completed", **call_context, **usage},
+        {"call_id": call_id, "model_id": model_id, "status": "completed", **call_context, **usage,
+         **call_record()},
     )
     return final.structured_output
 

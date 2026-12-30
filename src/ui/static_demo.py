@@ -22,6 +22,7 @@ from markupsafe import Markup, escape
 from plotly.offline import get_plotlyjs
 
 from src.data import preview
+from src.providers import DEFAULT_PROVIDER
 from src.storage import DUCKDB_FILENAME
 from src.ui.model_diagram import model_diagram
 from src.ui.thumbnails import chart_thumbnail, model_thumbnail
@@ -108,7 +109,7 @@ def _tokens(value) -> str:
     return f"{value:,}" if value is not None else "Unavailable"
 
 
-def _usage(state: dict) -> dict:
+def _usage(state: dict, simulated: bool) -> dict:
     usage = state.get("usage") or {}
     total = usage.get("total") or {}
     cost = total.get("estimated_cost_usd")
@@ -116,7 +117,7 @@ def _usage(state: dict) -> dict:
     if total.get("cache_read_tokens") is not None:
         cache = (f"Input includes cache tokens · Uncached: {total['uncached_input_tokens']:,} · "
                  f"Cache read: {total['cache_read_tokens']:,} · Cache write: {total['cache_write_tokens']:,}")
-    return {
+    page = {
         "numbers": [("Input tokens", _tokens(total.get("input_tokens"))),
                     ("Output tokens", _tokens(total.get("output_tokens"))),
                     ("Total tokens", _tokens(total.get("total_tokens"))),
@@ -131,6 +132,11 @@ def _usage(state: dict) -> dict:
                  "cycles; unreported usage is unavailable. Costs are list-price estimates, not invoices. "
                  f"{usage.get('pricing_basis', '')}").strip(),
     }
+    if simulated:  # Bedrock was not called, so there is no cost to show.
+        page["numbers"] = [(label, value) for label, value in page["numbers"] if label != "Estimated cost · USD"]
+        page["columns"], page["rows"] = page["columns"][:-1], [row[:-1] for row in page["rows"]]
+        page["note"] = page["note"].split(" Costs are ")[0]
+    return page
 
 
 def _run_date(state: dict) -> str | None:
@@ -274,6 +280,7 @@ def build_context(state: dict, database_allowed: bool | None = None) -> dict:
     default it is opened once the run has ended or the Analyst has finished writing ("analytical interpretation"
     done), because a reader before then can stop the run."""
     status = state.get("status")
+    simulated = (state.get("setup") or {}).get("provider") not in (None, DEFAULT_PROVIDER)
     complete, ended = status == "complete", status in ("complete", "failed")
     cards = story_cards(state)
     events = state.get("events", [])
@@ -360,9 +367,9 @@ def build_context(state: dict, database_allowed: bool | None = None) -> dict:
         "dbt_explanation": (state.get("dbt_explanation") or "") if built else "",
         "sections": sections,
         "questions": f"Answers {questions} {_count(questions, 'question', 'questions')} in SQL" if accepted else "",
-        "run_time": run_metrics["Run time"], "run_cost": run_metrics["Model cost"],
+        "run_time": run_metrics["Run time"], "run_cost": None if simulated else run_metrics["Model cost"],
         "trace_url": trace if trace.startswith("https://") else None,
-        "usage": _usage(state),
+        "usage": _usage(state, simulated), "simulated": simulated,
     })
     run_dir = Path(state["run_dir"]) if state.get("run_dir") else None  # absent just after Start
     database = run_dir / DUCKDB_FILENAME if run_dir and database_allowed else None

@@ -267,6 +267,23 @@ def test_what_cannot_be_honoured_is_refused_before_anything_is_written(made, tmp
     assert not (tmp_path / "runs").exists() and state_of(repo) == before and not calls(tmp_path)
 
 
+def test_a_version_from_before_the_switch_refuses_to_simulate(made, tmp_path, monkeypatch, capfd, no_claude):
+    repo = made["repo"]
+    monkeypatch.setattr(code_version, "REPO", repo)
+    monkeypatch.setattr(code_version, "_child", lambda *args: pytest.fail("A run's process was started"))
+    write_setup(tmp_path, "code:\n  commit: HEAD\n  patch: before.patch\n")
+    setup = git(repo, "show", "HEAD:src/setup.py").decode()
+    # As src/setup.py was: `provider` isn't a key that a setup may have.
+    before = setup.replace('"checks", "provider"))', '"checks"))')
+    assert before != setup
+    (tmp_path / "setups/before.patch").write_text(patch_of(setup, before, "src/setup.py"))
+
+    assert command(tmp_path, "run", NAME, "--simulated") == 1
+
+    assert "Unknown setup field: provider" in capfd.readouterr().err
+    assert not (tmp_path / "runs").exists() and not calls(tmp_path)
+
+
 def alive(pid: int) -> bool:
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"

@@ -28,6 +28,9 @@ through or made final. ``dbt build`` also runs the tests: a test that fails ther
 ``checks.<point>`` names the check that may act there in an experiment: send that agent's work back with a
 reason (at ``plan``, ``models`` and ``results``, within the agent's retry limit) or stop the run. There is none
 unless named. The setup holds only the name; ``run`` is given the function, and refuses a setup without it.
+
+``provider`` names who answers the model calls, from ``src/providers``. Left out, it is ``bedrock``, which the
+record then doesn't say.
 """
 
 import importlib
@@ -39,6 +42,7 @@ from pathlib import Path
 from .config import ReleaseSettings
 from .context_cost import COST_EXPERIMENT_STAGES, configured_cost_experiments
 from .points import POINTS
+from .providers import DEFAULT_PROVIDER, get_provider
 from .usage import PRICES, REGIONAL_PRICES
 
 
@@ -134,9 +138,6 @@ GATES = {
 }
 PROTECTED_GATES = ("upload_checks", "sql_safety", "dbt_safety", "database_isolation")
 
-# A model ID's prefix, and how a region that can call it begins. global. profiles and bare IDs aren't tied to one.
-GEOGRAPHIES = {"us.": ("us-east-", "us-west-"), "au.": ("ap-southeast-2", "ap-southeast-4")}
-
 
 @dataclass(frozen=True)
 class Setup:
@@ -148,10 +149,15 @@ class Setup:
     cost_experiments: frozenset[str] | None = None
     gates: dict[str, str] | None = None  # Holds only the gates that aren't on.
     checks: dict[str, str] | None = None  # Point to the name of the check that may act there.
+    provider: str | None = None  # None is Bedrock.
 
     def __post_init__(self):
         object.__setattr__(self, "gates", _checked_gates(self.gates))
         object.__setattr__(self, "checks", _checked_checks(self.checks))
+        if self.provider is not None:
+            get_provider(self.provider)  # Refuses an unknown one.
+            if self.provider == DEFAULT_PROVIDER:
+                object.__setattr__(self, "provider", None)
         for name, default in DEFAULT_AGENTS.items():
             object.__setattr__(self, name, _checked_agent(name, getattr(self, name), default))
         if self.cost_experiments is not None:
@@ -167,7 +173,7 @@ class Setup:
     def from_data(cls, data: dict | None) -> "Setup":
         """Check plain data, such as a YAML file holds, and build the setup. No data is today's FactFlow."""
         data = _mapping("The setup", data)
-        _refuse_unknown("", data, ("agents", "cost_experiments", "gates", "checks"))
+        _refuse_unknown("", data, ("agents", "cost_experiments", "gates", "checks", "provider"))
         agents = _mapping("agents", data.get("agents"))
         unknown = [str(name) for name in agents if name not in DEFAULT_AGENTS]
         if unknown:
@@ -184,7 +190,9 @@ class Setup:
             if data["cost_experiments"] is None:
                 raise ValueError("cost_experiments has no value; give [] for none, or leave it out")
             values["cost_experiments"] = data["cost_experiments"]
-        return cls(gates=data.get("gates"), checks=data.get("checks"), **values)
+        if "provider" in data and data["provider"] is None:  # Never taken for Bedrock, which bills.
+            raise ValueError("provider has no value; leave it out to use Bedrock")
+        return cls(gates=data.get("gates"), checks=data.get("checks"), provider=data.get("provider"), **values)
 
     def model_id(self, stage: str | None, settings: ReleaseSettings) -> str:
         name = STAGE_AGENTS.get(stage)
@@ -200,20 +208,19 @@ class Setup:
     def gate(self, name: str) -> str:
         return self.gates.get(name, "on")
 
+    def named_models(self) -> dict[str, str | None]:
+        """The model that the setup names for each agent."""
+        return {name: getattr(self, name).model for name in DEFAULT_AGENTS}
+
     def check_prices(self, region: str) -> None:
-        """A named model must be priced where the run calls it, or its cost couldn't be limited or reported."""
-        for name in DEFAULT_AGENTS:
-            model = getattr(self, name).model
-            if model and model not in PRICES and (model, region) not in REGIONAL_PRICES:
-                raise ValueError(f"{name}.model has no price in {region}: {model}")
+        """Bedrock's price check, for what checks a setup before a run."""
+        from .providers import bedrock
+        bedrock.check_prices(self.named_models(), region)
 
     def check_regions(self, region: str) -> None:
-        """A named model tied to a geography must be callable from where the run calls it."""
-        for name in DEFAULT_AGENTS:
-            model = getattr(self, name).model or ""
-            for prefix, regions in GEOGRAPHIES.items():
-                if model.startswith(prefix) and not region.startswith(regions):
-                    raise ValueError(f"{name}.model can't be called from {region}: {model} is a {prefix} profile")
+        """Bedrock's region check, for what checks a setup before a run."""
+        from .providers import bedrock
+        bedrock.check_regions(self.named_models(), region)
 
     def record(self, settings: ReleaseSettings, cost_experiments: frozenset[str]) -> tuple[dict, dict]:
         """The setup of a run in full, as data ``from_data`` takes, and only what differs from the default."""
@@ -228,7 +235,8 @@ class Setup:
                                 for key, value in values.items() if value is not None}
             gates = {"gates": dict(setup.gates)} if setup.gates else {}
             checks = {"checks": dict(setup.checks)} if setup.checks else {}
-            return {"agents": agents, "cost_experiments": sorted(experiments), **gates, **checks}
+            provider = {"provider": setup.provider} if setup.provider else {}
+            return {"agents": agents, "cost_experiments": sorted(experiments), **gates, **checks, **provider}
 
         full = in_full(self, cost_experiments)
         default = in_full(Setup(), configured_cost_experiments(frozenset(COST_EXPERIMENT_STAGES)))
@@ -243,6 +251,8 @@ class Setup:
             changes["gates"] = dict(full["gates"])
         if "checks" in full:
             changes["checks"] = dict(full["checks"])
+        if "provider" in full:
+            changes["provider"] = full["provider"]
         return full, changes
 
 

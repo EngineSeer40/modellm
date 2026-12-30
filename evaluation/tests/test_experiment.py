@@ -252,6 +252,30 @@ def test_a_source_must_be_of_its_case(place):
         load(place)
 
 
+def test_an_estimate_leaves_simulated_runs_out(place):
+    write(place)
+    earlier_run(place, "261201_0900_aaaaaaaaaaaa", "shop", FOUR)
+    earlier_run(place, "261202_0900_bbbbbbbbbbbb", "shop", dict.fromkeys(FOUR, 0.0),
+                setup={"provider": "claude_code"})
+
+    estimate = load(place).estimates["shop", "default"]
+
+    assert (round(estimate.usd, 4), estimate.runs, estimate.unknown) == (0.18, 1, 0)
+
+
+def test_a_setup_that_names_the_provider_is_refused_with_nothing_written(place, capsys):
+    (place / "setups" / "simulation.yaml").write_text("provider: claude_code\n")
+    write(place, setups=["default", "simulation"])
+    before = everything(place)
+
+    for paid in ([], ["--paid"]):
+        assert main(["experiment", "guide", *paid], place / "scores", place / "runs", setups=place / "setups",
+                    experiments=place / "experiments", cases=place / "cases", series=place / "series",
+                    spending=place / "spending.json") == 1
+        assert "setup 'simulation': it names the provider claude_code" in capsys.readouterr().err
+    assert everything(place) == before
+
+
 @pytest.mark.when("estimates look wrong")
 def test_estimate_counts_only_runs_that_can_tell(place):
     write(place, setups="-", vary={"agents.analyst.model": ["default", CHEAPER]})

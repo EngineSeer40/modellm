@@ -11,7 +11,7 @@ from evaluation.__main__ import main
 from evaluation.scoring import read_scores
 
 from .test_scoring import GOOD, KEY, make_run
-from .test_tracing import server, traced_run, whole_trace, observation  # noqa: F401  (fixture)
+from .test_tracing import server, stored_score, traced_run, whole_trace, observation  # noqa: F401  (fixture)
 
 PLAIN = """
 VERSION = 1
@@ -105,6 +105,22 @@ def stored(tmp_path, run_id="run_1") -> dict:
 
 def files(folder) -> dict:
     return {path.name: path.read_bytes() for path in folder.iterdir()}
+
+
+def test_every_score_of_a_simulated_run_says_so(tmp_path, judge, server):
+    judge(PLAIN)
+    run = traced_run(tmp_path)
+    record = json.loads((run / "result.json").read_text())
+    (run / "result.json").write_text(json.dumps({**record, "setup": {"provider": "claude_code"}}))
+    server.scores["mine"] = stored_score("mine", source="ANNOTATION", value="wrong total", observation_id="second")
+
+    assert command(tmp_path, "brief", "stand_in", run) == 0
+    assert verdict(tmp_path, run, [said("right", "no")]) == 0
+    assert command(tmp_path, "score", run) == 0  # Brings the person's score back too.
+
+    scores = read_scores("run_1", tmp_path / "scores")
+    assert {s["metadata"].get("scorer", "a person") for s in scores} == {"code", "judge", "a person"}
+    assert all(s["metadata"]["simulated"] == "claude_code" for s in scores)
 
 
 def test_a_judge_goes_from_brief_to_open_and_its_verdict_survives_score(tmp_path, judge, capsys):

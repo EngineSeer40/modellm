@@ -132,6 +132,22 @@ def test_a_second_export_removes_the_first_demos_files_and_keeps_others(tmp_path
     assert (out / "CNAME").exists() and (out / "index.html").exists()
 
 
+def test_a_simulated_run_says_so_and_shows_no_cost(tmp_path):
+    usage = record()["usage"]
+    usage["agents"] = [{**usage["total"], "agent": "Conceptual", "models": "sonnet", "model_calls": 1,
+                        "estimated_cost_usd": 0.0}]
+    usage["total"]["estimated_cost_usd"] = 0.0
+
+    def page(name, **changes):
+        return export(run_folder(tmp_path, usage=usage, **changes), tmp_path / name).read_text()
+
+    line = "Simulated run: Claude Code answered in place of Amazon Bedrock, so no cost is shown."
+    simulated = page("simulated", setup={"provider": "claude_code"})
+    assert line in simulated and "$0.00" not in simulated and "Estimated" not in simulated
+    real = page("real", setup={})
+    assert line not in real and real.count("$0.00") == 3 and real == page("no_setup")
+
+
 def test_a_run_without_cards_warns_but_exports(tmp_path, capsys):
     from src.ui.static_demo import main
     plan = record()["plan"]

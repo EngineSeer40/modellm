@@ -20,6 +20,7 @@ from .analysis import (
 from .visualisation import validate_plot_candidate, representation_selections
 from .modelling_validation import plan_issues, validate_built_models
 from .points import CHARTS, INTAKE, MODELS, PAGE, PLAN, POINTS, RESULTS, PointFunction
+from .providers import get_provider
 from .core.contracts import (
     CONTRACT_VERSION, AcceptedAnalysisResult, AnalyticalPlan, AnalysisSpec, ConceptualPlan, DimensionalPlan,
     ValidationIssue,
@@ -94,8 +95,7 @@ def run(paths: list[Path], request: str, root: Path, *, on_event: Callable | Non
     settings = replace(settings, runs_root=str((workspace.root if workspace else root).resolve()))
     settings.validate()
     setup = setup or current_setup()
-    setup.check_prices(settings.region)
-    setup.check_regions(settings.region)
+    get_provider(setup.provider).check(setup, settings)
     checks = checks or {}
     if {point: check.name for point, check in checks.items()} != setup.checks:
         raise ValueError("The checks given to the run are not those the setup names")

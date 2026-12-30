@@ -190,6 +190,44 @@ def test_without_paid_nothing_is_written_and_nothing_is_called(tmp_path, monkeyp
     assert list(tmp_path.iterdir()) == []
 
 
+def test_the_flags_and_the_setup_must_agree_before_anything_is_spent(tmp_path, stand_ins, no_claude, capsys):
+    setups = write_setups(tmp_path, default="{}\n", simulation="provider: claude_code\n")
+    runs, spending = tmp_path / "runs", tmp_path / "spending.json"
+
+    def ran(*more) -> tuple[int, str]:
+        code = main(["run", NAME, *more], tmp_path / "scores", runs, setups=setups, spending=spending)
+        captured = capsys.readouterr()
+        return code, captured.out + captured.err
+
+    for refused, said in ((["--paid", "--simulated"], "--paid and --simulated can't both be given"),
+                          (["--setup", "simulation", "--paid"], "give --simulated, not --paid")):
+        code, text = ran(*refused)
+        assert code == 1 and said in text
+
+    # Without a flag, the file that names the provider only shows the plan, and it is --simulated that is suggested.
+    code, text = ran("--setup", "simulation")
+    assert code == 0 and "uses your Claude plan and no Bedrock money, add --simulated" in text
+    assert f"run {NAME} --simulated --setup simulation\n" in text
+    assert "--paid" not in text and "Spent so far" not in text and "USD" not in text
+    assert not runs.exists() and not spending.exists() and not stand_ins
+
+
+def test_a_simulated_run_is_not_in_the_running_total_and_open_says_it_is_simulated(
+        tmp_path, stand_ins, no_claude, monkeypatch, capsys):
+    monkeypatch.setattr(running, "check_writable", forbidden)
+    monkeypatch.setattr(running, "counted", forbidden)
+    spending = tmp_path / "spending.json"
+
+    assert main(["run", NAME, "--simulated"], tmp_path / "scores", tmp_path / "runs", spending=spending) == 0
+
+    text = capsys.readouterr().out
+    record = only_run(tmp_path / "runs")
+    assert record["setup"]["provider"] == stand_ins["setup"].provider == "claude_code"
+    assert not spending.exists() and "Spent so far" not in text
+    assert "Estimated cost: simulated, so no price" in text and "SIMULATED by Claude Code, not Bedrock" in text
+    assert "USD" not in text
+
+
 def test_a_paid_run_ends_with_six_points_a_score_for_each_result_and_the_cost(tmp_path, stand_ins, monkeypatch,
                                                                              capsys):
     runs, scores = tmp_path / "runs", tmp_path / "scores"

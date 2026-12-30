@@ -1,7 +1,8 @@
 {#- There is no question before a run. #}
 {% if page != "before" %}
 <section data-part="question" class="box question" aria-label="The question">
-  <h2>{{ question }}</h2>
+  <h2>{{ question }}</h2>{% if simulated %}
+  <p class="muted small">Simulated run: Claude Code answered in place of Amazon Bedrock, so no cost is shown.</p>{% endif %}
   {% if request_long %}
   <div class="peek"><pre class="plain clip short">{{ short_request }}</pre><pre class="plain full">{{ request }}</pre><button type="button" class="more-btn" aria-expanded="false">… show more</button></div>
   {% else %}

@@ -39,6 +39,11 @@ class RunBudget:
         self.calls = 0
         self.cost = 0.0
         self.usage_unknown = False
+        self.stopped = None
+
+    def stop(self, reason: str):
+        """No later call may start; each fails with this reason."""
+        self.stopped = reason
 
     def remaining_seconds(self):
         limit = self.settings.run_seconds
@@ -48,6 +53,8 @@ class RunBudget:
         return remaining
 
     def before_model(self, *, allow_unknown_usage=False):
+        if self.stopped:
+            raise RunBudgetExceededError(self.stopped)
         self.remaining_seconds()
         try:
             check_limit(self.calls + 1, self.settings.max_model_calls, "Internal model calls")

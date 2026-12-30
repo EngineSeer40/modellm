@@ -23,7 +23,7 @@ from opentelemetry import context as otel_context
 from src import telemetry
 from src.core.contracts import CONTRACT_VERSION
 
-from .scoring import (CODE, EVALUATION, PERSON, check_name, edit_mark, load_record, make_id, make_score, read_scores,
+from .scoring import (CODE, EVALUATION, PERSON, check_name, load_record, make_id, make_score, read_scores, run_mark,
                       scores_path, write_json)
 from .setup_file import changed_things
 
@@ -250,7 +250,7 @@ def _keep_in_step(client, folder: Path, scores: Path, checked: set, wait: bool, 
                 del server[identity]
 
     if readable:
-        local = _merge_people(run_id, scores, local, (server or {}).values(), observations, edit_mark(record))
+        local = _merge_people(run_id, scores, local, (server or {}).values(), observations, run_mark(record))
     held = {**(server or {})}
     # What was just sent may not be readable yet; the local file has the newest words. Where a score sits is kept.
     for score in [*sent.values(), *(local or [])]:

@@ -17,6 +17,7 @@ from evaluation.scoring import read_scores
 from evaluation.tests.test_run import NAME, build_tables, proposals
 from tests.local_model import LocalModel
 from src import telemetry, workflow
+from src.providers import claude_code
 from src.database import connect
 from src.setup import Setup
 
@@ -361,6 +362,25 @@ def watch_experiment(monkeypatch, module=part_run):
 
     monkeypatch.setattr(module, "experiment_run", experiment)
     return seen
+
+
+def test_a_simulated_run_is_the_source_of_simulated_runs_only(
+        tmp_path, source, sent, no_claude, monkeypatch, capsys):
+    monkeypatch.setattr(claude_code, "build", lambda *, model_id, region, **_: strands.models.BedrockModel(
+        model_id=model_id, region_name=region))
+    simulated = edited(tmp_path, source, setup={**source.record["setup"], "provider": "claude_code"})
+
+    for more, paid in (([], True), (["--allow", "other-setup"], True), ([], False)):
+        assert part(tmp_path, simulated, "models", *more, paid=paid) == (1, None)
+        assert "only a simulated part-run may start from it" in capsys.readouterr().err
+
+    # A real run or a simulated one may be the source of a simulated part-run, with nothing to allow.
+    monkeypatch.setattr(part_run, "counted", forbidden)
+    for folder in (source.folder, simulated):
+        code, new = part(tmp_path, folder, "models", "--to", "results", "--simulated", paid=False)
+        record, text = read(new), capsys.readouterr().out
+        assert code == 0 and record["setup"]["provider"] == "claude_code" and not record["part_run"]["allowed"]
+        assert "Spent so far" not in text and "these agents cost" not in text
 
 
 def test_an_edited_plan_is_what_runs_and_its_scores_are_marked_from_then_on(

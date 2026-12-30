@@ -2,7 +2,7 @@
 
 The earlier run is only read. A new run folder gets a copy of its database, without what the agents that run now
 (or their successors) had made, and the record fields up to the start point, with a person's edit if one is given
-(edits.py). Without --paid nothing is written.
+(edits.py). Without --paid or --simulated nothing is written.
 """
 
 import hashlib
@@ -10,6 +10,7 @@ import json
 import shlex
 import shutil
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 import pandas as pd
@@ -28,9 +29,9 @@ from src.workspace import RunWorkspace, atomic_json
 
 from .code_version import exported
 from .edits import apply_edit, load_edit
-from .running import (MAX_COST_USD, NAMES, StartOnce, check_options, experiment_run, limits_text, private_tracing,
-                      progress, report, run_settings, trace_text, write_evaluation)
-from .scoring import EVALUATION, edit_mark, load_record, read_database
+from .running import (MAX_COST_USD, NAMES, SIMULATED_COST, StartOnce, check_options, choose_provider, experiment_run,
+                      limits_text, private_tracing, progress, report, run_settings, trace_text, write_evaluation)
+from .scoring import EVALUATION, edit_mark, is_simulated, load_record, read_database
 from .setup_file import DEFAULT, SETUPS, acting_checks, changed_things, load_code, load_setup, setup_record
 from .show import find_run
 from .spending import check_writable, counted, total_text
@@ -58,7 +59,7 @@ GATE_AGENTS = {"plan_check": "modeller", "dbt_model_list": "dbt_engineer", "dbt_
 def run_part(source: str, *, start: str, stop: str = PAGE, paid: bool, max_cost: float = MAX_COST_USD, runs: Path,
              scores: Path, spending: Path, allow=(), experiment: str | None = None, dataset: str = DATASET,
              setup_name: str | None = None, setups: Path = SETUPS, edit: Path | None = None,
-             series: dict | None = None, entered=None) -> int:
+             series: dict | None = None, entered=None, simulated: bool = False) -> int:
     """`series` and `entered` are an experiment's, as `run_case` takes them."""
     check_options(max_cost, experiment)
     if start not in STARTS or stop not in POINTS or POINTS.index(stop) <= POINTS.index(start):
@@ -70,6 +71,7 @@ def run_part(source: str, *, start: str, stop: str = PAGE, paid: bool, max_cost:
     setup = load_setup(chosen, setups)
     setup.check_prices(settings.region)
     setup.check_regions(settings.region)
+    setup = choose_provider(setup, settings, paid=paid, simulated=simulated)
     used = setup_record(chosen, setup, settings)
     with exported(load_code(chosen, setups), setups) as version:
         if version:
@@ -77,11 +79,11 @@ def run_part(source: str, *, start: str, stop: str = PAGE, paid: bool, max_cost:
         return _run_part(source, settings, setup, used, version, start=start, stop=stop, paid=paid,
                          max_cost=max_cost, runs=runs, scores=scores, allow=allow, experiment=experiment,
                          dataset=dataset, setup_name=setup_name, edit=edit, spending=spending,
-                         series=series, entered=entered)
+                         series=series, entered=entered, simulated=simulated)
 
 
 def _run_part(source, settings, setup, used, version, *, start, stop, paid, max_cost, runs, scores, allow,
-              experiment, dataset, setup_name, edit, spending, series, entered) -> int:
+              experiment, dataset, setup_name, edit, spending, series, entered, simulated) -> int:
     folder = find_run(source).resolve()
     edited = None if edit is None else load_edit(edit)
     given = _read_source(folder, start, used, settings, allow, edited)
@@ -91,22 +93,27 @@ def _run_part(source, settings, setup, used, version, *, start, stop, paid, max_
     if version:
         version.check(settings, used, case=case, contract=CONTRACT_VERSION)
     _describe(folder, given, start, stop, settings, runs, used, experiment)
-    if paid is not True:
+    free = is_simulated(used["content"])
+    if paid is not True and simulated is not True:
         words = ["part", source, "--from", start]
         words += [] if stop == PAGE else ["--to", stop]
         words += [] if setup_name is None else ["--setup", setup_name]
         words += [] if edit is None else ["--edit", str(edit)]
         words += [word for name in allow for word in ("--allow", name)]
-        words += ["--paid"] + ([] if max_cost == MAX_COST_USD else ["--max-cost", str(max_cost)])
+        how, flag = (("simulated, which uses your Claude plan and no Bedrock money", "--simulated") if free
+                     else ("for real, which costs money", "--paid"))
+        words += [flag] + ([] if max_cost == MAX_COST_USD else ["--max-cost", str(max_cost)])
         words += [] if experiment is None else ["--experiment", experiment]
-        print(total_text(spending, max_cost))
-        print("\nNothing has been run. To run it for real, which costs money, add --paid:\n"
+        if not free:
+            print(total_text(spending, max_cost))
+        print(f"\nNothing has been run. To run it {how}, add {flag}:\n"
               f"  uv run --frozen --env-file .env python -m evaluation {shlex.join(words)}")
         return 0
 
-    if not entered:
-        print(total_text(spending, max_cost))
-    check_writable(spending)
+    if not free:
+        if not entered:
+            print(total_text(spending, max_cost))
+        check_writable(spending)
     private_tracing()
     try:
         files = _file_hashes(folder)
@@ -130,7 +137,7 @@ def _run_part(source, settings, setup, used, version, *, start, stop, paid, max_
         def begin():
             if entered:
                 entered(workspace.run_id)
-            with counted(spending, workspace, max_cost):
+            with nullcontext() if free else counted(spending, workspace, max_cost):
                 if version:
                     state = version.run(settings, used, workspace, record["request"], case=case, part=part)
                     state.setdefault("part_run", about)  # It may have ended before its record said so.
@@ -169,6 +176,8 @@ def _read_source(folder: Path, start: str, used: dict, settings: ReleaseSettings
     record = load_record(folder)
     if record.get("status") not in ("complete", "failed"):
         refuse("it hasn't finished")
+    if is_simulated(record.get("setup")) and not is_simulated(used["content"]):  # Whatever `allow` says.
+        refuse("it is a simulated run, so only a simulated part-run may start from it")
     path = folder / EVALUATION
     was = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     before = record.get("part_run") or {}
@@ -443,13 +452,15 @@ def _describe(folder: Path, given: dict, start: str, stop: str, settings: Releas
         *(f"The check {name} at {point} will not run: this run doesn't make {point}"
           for point, name in used["content"].get("checks", {}).items()
           if not POINTS.index(start) < POINTS.index(point) <= POINTS.index(stop)),
-        limits_text(settings),
+        limits_text(settings, is_simulated(used["content"])),
+        *([f"Cost: {SIMULATED_COST}"] if is_simulated(used["content"]) else []),
     ]
     then = record.get("release_settings") or {}
     if differs := [f"{key} {then[key]} then, {getattr(settings, key)} now" for key in ("max_analyses", "max_charts")
                    if key in then and then[key] != getattr(settings, key) and start in (INTAKE, PLAN, MODELS)]:
         lines.append(f"The Analyst is told these limits, which differ from the source's: {'; '.join(differs)}")
-    if costs and all(cost is not None for cost in costs):
+    priced = not (is_simulated(used["content"]) or is_simulated(record.get("setup")))
+    if priced and costs and all(cost is not None for cost in costs):
         lines.append(f"In the source run these agents cost USD {sum(costs):.2f}")
     lines += [
         f"Run goes to: {runs}/<new run ID>",

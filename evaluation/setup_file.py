@@ -179,6 +179,8 @@ def changed_things(changes: dict, tool_files: dict) -> dict[str, str]:
         things[f"gates.{gate}"] = state
     for point, check in (changes.get("checks") or {}).items():
         things[f"checks.{point}"] = check
+    if "provider" in changes:
+        things["provider"] = changes["provider"]
     return things
 
 

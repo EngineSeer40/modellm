@@ -1,0 +1,18 @@
+# Written by people. make_data.py writes the data files and facts.yaml, not this file.
+# Only the data files and the request ever go to the app.
+name: call_centre_four_tables
+files:
+  - teams.csv
+  - calls.csv
+  - transfers.csv
+  - surveys.csv
+request: "What was the average survey score for the calls each team handled in each month of 2025? Leave out surveys with no score. Where a call's team is blank or isn't in the list of teams, show it as 'Unknown team'. Show it as a line chart over time, with one line per team, labelled with the team's name."
+data_level: D3
+request_level: R1
+strains:
+  - unmatched rows
+  - blanks
+  - a key named differently in each file
+set: open
+why: One step up from the three tables, adding surveys, calls with no known team, blank scores and differently named keys, so that a failure here points to untidy data.
+facts: facts.yaml

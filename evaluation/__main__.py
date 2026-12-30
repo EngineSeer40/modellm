@@ -1,5 +1,5 @@
-"""Commands: python -m evaluation run <case> [--setup <name>] [--paid], part <run> --from <point> [--to <point>]
-[--setup <name>] [--edit <file>] [--allow <name>] [--paid], experiment <name> [--paid], score <run folder>,
+"""Commands: python -m evaluation run <case> [--setup <name>] [--paid | --simulated], part <run> --from <point> [--to <point>]
+[--setup <name>] [--edit <file>] [--allow <name>] [--paid | --simulated], experiment <name> [--paid], score <run folder>,
 score-experiment <name>, compare-experiment <name>,
 conclude-experiment <name> <setup> adopt|reject|not-proven --reason "<text>", list-experiments, open <run folder or ID>, brief <judge> <run>, brief-experiment <judge> <name>,
 verdict <judge> <run> <file> --model <name>, and verdict-experiment <judge> <name> <folder> --model <name>."""
@@ -26,6 +26,9 @@ from .setup_file import SETUPS
 from .show import find_run, show
 from .spending import SPENDING, total_text
 from .tracing import DATASET, keep_in_step
+
+
+SIMULATED_HELP = "in place of --paid: Claude Code answers, on your Claude plan and with no Bedrock money"
 
 
 def _score(args, scores: Path) -> int:
@@ -166,12 +169,13 @@ def main(argv: list[str] | None = None, scores: Path = SCORES, runs: Path = RUNS
     command.add_argument("case", help="the case's folder name under evaluation/cases")
     command.add_argument("--setup", metavar="NAME", help="a setup's file name in evaluation/setups, without .yaml")
     command.add_argument("--paid", action="store_true", help="call the models, which costs money")
+    command.add_argument("--simulated", action="store_true", help=SIMULATED_HELP)
     command.add_argument("--max-cost", type=_max_cost, default=MAX_COST_USD, metavar="USD",
                          help=f"lower the cost limit of USD {MAX_COST_USD}")
     command.add_argument("--experiment", metavar="NAME",
                          help="the experiment's name in Langfuse, instead of the case and the run ID")
     command.set_defaults(handler=lambda args, scores: run_case(
-        args.case, paid=args.paid, max_cost=args.max_cost, runs=runs, scores=scores, spending=spending,
+        args.case, paid=args.paid, simulated=args.simulated, max_cost=args.max_cost, runs=runs, scores=scores, spending=spending,
         experiment=args.experiment, dataset=dataset, setup_name=args.setup, setups=setups))
     command = commands.add_parser("part", help="run part of the chain from an earlier run; costs money only with "
                                   "--paid", allow_abbrev=False)
@@ -185,11 +189,12 @@ def main(argv: list[str] | None = None, scores: Path = SCORES, runs: Path = RUNS
     command.add_argument("--allow", action="append", default=[], choices=ALLOWED,
                          help="use a source that would be refused, and label the run; may be given more than once")
     command.add_argument("--paid", action="store_true", help="call the models, which costs money")
+    command.add_argument("--simulated", action="store_true", help=SIMULATED_HELP)
     command.add_argument("--max-cost", type=_max_cost, default=MAX_COST_USD, metavar="USD",
                          help=f"lower the cost limit of USD {MAX_COST_USD}")
     command.add_argument("--experiment", metavar="NAME", help="the experiment's name in Langfuse")
     command.set_defaults(handler=lambda args, scores: run_part(
-        args.run, start=args.start, stop=args.stop, paid=args.paid, max_cost=args.max_cost, runs=runs,
+        args.run, start=args.start, stop=args.stop, paid=args.paid, simulated=args.simulated, max_cost=args.max_cost, runs=runs,
         scores=scores, spending=spending, allow=args.allow, experiment=args.experiment, dataset=dataset,
         setup_name=args.setup, setups=setups, edit=args.edit))
     command = commands.add_parser("experiment", help="show an experiment's plan and what it would cost, or run "

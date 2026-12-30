@@ -30,6 +30,7 @@ from src.setup import AGENT_BLOCKS, GATES, AgentSetup, Setup, current_setup, use
 from src.dbt import run_dbt
 from src.usage import estimate_usage_cost
 from src.workflow import run
+from evaluation.setup_file import setup_record
 
 MODELS = {
     "modeller": "au.anthropic.claude-sonnet-5",
@@ -296,6 +297,26 @@ def test_no_data_is_the_default_and_a_model_unpriced_in_the_region_stops_the_run
     with pytest.raises(ValueError, match="modeller.model has no price in us-east-1"):
         run([source], "Count events", tmp_path / "runs", settings=ReleaseSettings(region="us-east-1"), setup=setup)
     assert not (tmp_path / "runs").exists()
+
+
+def test_an_unknown_provider_is_refused_with_the_ones_there_are():
+    with pytest.raises(ValueError, match="Unknown provider: 'openai'. The providers are bedrock"):
+        Setup.from_data({"provider": "openai"})
+    with pytest.raises(ValueError, match="provider has no value"):
+        Setup.from_data({"provider": None})
+
+
+@pytest.mark.parametrize("data", [{}, {"provider": "bedrock"}])
+def test_bedrock_leaves_the_record_and_fingerprint_as_before_there_were_providers(data):
+    setup = Setup.from_data(data)
+    sonnet = {"model": "au.anthropic.claude-sonnet-4-6", "prompt": "default"}
+    record = {"agents": {"modeller": {**sonnet, "retry_limit": 1}, "dbt_engineer": {**sonnet, "retry_limit": 2},
+                         "analyst": {**sonnet, "retry_limit": 2},
+                         "plotter": {"model": "au.anthropic.claude-haiku-4-5-20251001-v1:0", "prompt": "default",
+                                     "turn_limit": 7}},
+              "cost_experiments": ALL_EXPERIMENTS}
+    assert setup.record(ReleaseSettings(), frozenset(ALL_EXPERIMENTS)) == (record, {})
+    assert setup_record("default", setup, ReleaseSettings())["sha256"] == "c24e7cef7568ca11"
 
 
 @pytest.mark.parametrize(("model", "region", "called"), [

@@ -12,8 +12,8 @@ from src.points import CHARTS, INTAKE, MODELS, PAGE, PLAN, POINTS, RESULTS
 from src.ui.progress import duration_label
 from src.ui.story import agent_groups, model_label
 
-from .scoring import (CODE, ERROR, EVALUATION, PERSON, SCORES, inherited, load_evaluators, load_record, reached,
-                      read_case, read_checks, read_scores, scores_path)
+from .scoring import (CODE, ERROR, EVALUATION, PERSON, SCORES, inherited, is_simulated, load_evaluators, load_record,
+                      reached, read_case, read_checks, read_scores, scores_path)
 from .setup_file import changed_things
 
 ROOT = Path(__file__).parents[1]
@@ -65,6 +65,7 @@ def show(folder: Path, scores: Path = SCORES) -> str:
     halted = record.get("stopped_by_check")
     lines = [f"Run {run_id}", f"Status: {record.get('status', 'not recorded')}"
              + (f", STOPPED by the check {halted['check']} at {halted['point']}" if halted else "")]
+    lines += _safely(lambda: _simulated(record))
     lines += _safely(lambda: _case(folder, run_id, scores))
     lines += _safely(lambda: _setup(folder, record))
     lines += _safely(lambda: _part(record))
@@ -124,6 +125,15 @@ def _unscored(attached: list, checked: set, how_to_score: str) -> list[str]:
         names = ", ".join(name for name, _, _ in attached)
         return _wrap(f"Scored: no answer from {names}, so there is no score here.", "  ", "  ")
     return ["  Not scored yet. To score this run:", f"    {how_to_score}"]
+
+
+def _simulated(record: dict) -> list[str]:
+    if not is_simulated(record.get("setup")):
+        return []
+    models = dict.fromkeys(used["model"] for event in record.get("events") or []
+                           if (used := (event.get("detail") or {}).get("call_record")))
+    return _wrap(f"SIMULATED by Claude Code, not Bedrock. Models that answered: {', '.join(models) or 'none'}. "
+                 "No Bedrock money was spent, and no cost here is a price.", after="  ")
 
 
 def _case(folder: Path, run_id: str, scores: Path) -> list[str]:
@@ -511,6 +521,8 @@ def _answer(score: dict) -> list[str]:
 
 def _cost(record: dict) -> list[str]:
     def money(cost):
+        if is_simulated(record.get("setup")):
+            return "simulated"
         return "cost not reported" if cost is None else f"USD {cost:.2f}"
 
     usage = record.get("usage") or {}

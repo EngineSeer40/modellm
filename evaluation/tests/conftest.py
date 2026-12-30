@@ -1,5 +1,7 @@
 """No test may pick up the keys of a real Langfuse project from the environment it runs in."""
 
+import os
+
 import pytest
 
 from evaluation import __main__, spending
@@ -46,3 +48,13 @@ def no_langfuse(monkeypatch):
     monkeypatch.setenv("MODELLM_LANGFUSE_PUBLIC", "true")
     monkeypatch.setattr(telemetry, "_langfuse_client", None)
     monkeypatch.setattr(telemetry, "_langfuse_public", False)
+
+
+@pytest.fixture
+def no_claude(tmp_path, monkeypatch):
+    """A `claude` that only fails, ahead of any real one: a simulated run can be asked for, and nothing called."""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    (folder / "claude").write_text("#!/bin/sh\nexit 1\n")
+    (folder / "claude").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
