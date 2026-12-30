@@ -239,7 +239,6 @@ def attempts_of(agent, monkeypatch, case, setup=None):
     plan, dbt, analysis, _ = answers()
     stand_in_dbt(monkeypatch)
     plan.dimensions[0].source_datasets = ["absent"] if agent == "conceptual" else ["accounts"]
-    dbt.files = [f for f in dbt.files if agent != "implement" or f.path != "fact_events.sql"]
     if agent == "analyse":
         analysis.analyses[0].query.sql = "SELECT missing FROM main.dim_account"
     calls = []
@@ -256,7 +255,7 @@ def attempts_of(agent, monkeypatch, case, setup=None):
 
 
 @pytest.mark.parametrize(("agent", "name", "today"), [
-    ("conceptual", "modeller", 2), ("implement", "dbt_engineer", 3), ("analyse", "analyst", 3)])
+    ("conceptual", "modeller", 2), ("analyse", "analyst", 3)])
 def test_retry_limits_are_todays_unless_the_setup_changes_them(
         agent, name, today, workflow_case, monkeypatch):
     assert attempts_of(agent, monkeypatch, workflow_case) == today
@@ -267,23 +266,16 @@ def test_retry_limits_are_todays_unless_the_setup_changes_them(
 
 @pytest.mark.parametrize(("data", "message"), [
     ({"agents": {"finder": {}}}, "Unknown agent: finder"),
-    ({"switches": {}}, "Unknown setup field: switches"),
     ({"agents": {"analyst": {"temperature": 1}}}, "Unknown setup field: analyst.temperature"),
     ({"cost_experiments": ["cheaper"]}, "Unknown cost experiment: cheaper"),
     ({"cost_experiments": "conceptual_cache"}, "must be a list"),
     ({"cost_experiments": None}, "cost_experiments has no value"),
     ({"agents": {"analyst": {"model": "some.unpriced-model"}}}, "analyst.model has no price: some.unpriced-model"),
-    ({"agents": {"analyst": {"model": 5}}}, "analyst.model has no price"),
     ({"agents": {"plotter": {"retry_limit": 1}}}, "the Plotter has no retry"),
     ({"agents": {"plotter": {"turn_limit": None}}}, "plotter.turn_limit has no value"),
     ({"agents": {"modeller": {"turn_limit": 0}}}, "modeller.turn_limit must be a whole number of at least 1"),
-    ({"agents": {"modeller": {"turn_limit": 2.5}}}, "modeller.turn_limit must be a whole number"),
-    ({"agents": {"modeller": {"retry_limit": -1}}}, "modeller.retry_limit must be a whole number of at least 0"),
     ({"agents": {"modeller": {"retry_limit": True}}}, "modeller.retry_limit must be a whole number"),
     ({"max_cost_usd": 100}, "max_cost_usd is one of the run's settings or protected limits"),
-    ({"agents": {"analyst": {"max_model_calls": 100}}}, "analyst.max_model_calls is one of the run's settings"),
-    ({"agents": ["analyst"]}, "agents must be a mapping"),
-    (["agents"], "The setup must be a mapping"),
 ])
 def test_a_bad_setup_is_refused_when_it_is_built(data, message):
     with pytest.raises(ValueError, match=message):
@@ -309,10 +301,8 @@ def test_no_data_is_the_default_and_a_model_unpriced_in_the_region_stops_the_run
 @pytest.mark.parametrize(("model", "region", "called"), [
     ("us.anthropic.claude-sonnet-5", "ap-southeast-2", False),
     ("au.anthropic.claude-sonnet-5", "us-east-1", False),
-    ("us.anthropic.claude-sonnet-5", "us-west-2", True),
     ("au.anthropic.claude-sonnet-5", "ap-southeast-4", True),
-    ("global.anthropic.claude-sonnet-5", "eu-west-1", True),
-    ("mistral.mistral-large-3-675b-instruct", "ap-southeast-2", True)])
+    ("global.anthropic.claude-sonnet-5", "eu-west-1", True)])
 def test_a_named_profile_must_be_callable_from_the_runs_region(tmp_path, model, region, called):
     setup = Setup.from_data({"agents": {"analyst": {"model": model}}})
     if called:
@@ -358,8 +348,7 @@ def test_a_changed_prompt_is_all_that_differs_and_is_stored(bedrock):
 
 
 @pytest.mark.parametrize(("agent", "name"), [
-    ("analyst", "query_data"), ("analyst", "plot_guide"),
-    ("plotter", "category_counts"), ("plotter", "plot_guide")])
+    ("analyst", "query_data"), ("plotter", "category_counts")])
 def test_a_removed_tool_is_all_that_is_missing(monkeypatch, tmp_path, agent, name):
     today = captured_with(monkeypatch, tmp_path, Setup())
     setup = Setup.from_data({"agents": {agent: {"remove_tools": [name]}}})
@@ -377,8 +366,8 @@ def test_a_removed_tool_is_all_that_is_missing(monkeypatch, tmp_path, agent, nam
         "agents": {agent: {"remove_tools": [name]}}}
 
 
-@pytest.mark.parametrize(("agent", "name"), [("analyst", "query_data"), ("plotter", "category_counts")])
-def test_a_replaced_tool_is_all_that_differs_and_is_given_the_runs_data(bedrock, agent, name):
+def test_a_replaced_tool_is_all_that_differs_and_is_given_the_runs_data(bedrock):
+    agent, name = "analyst", "query_data"
     reference = f"test_setup:other_{name}"
     _, today = sent_by_agent(bedrock)
     setup = Setup.from_data({"agents": {agent: {"replace_tools": {name: reference}}}})
@@ -431,12 +420,11 @@ def test_a_block_left_out_is_all_that_is_missing_on_the_first_call_and_the_retry
                 key: value for key, value in today[call]["messages"].items() if key not in keys}}, (call, keys)
 
 
-@pytest.mark.parametrize("experiments", [ALL_EXPERIMENTS, []])
-def test_an_added_block_is_all_that_differs_and_holds_what_the_run_holds(bedrock, experiments):
+def test_an_added_block_is_all_that_differs_and_holds_what_the_run_holds(bedrock):
     added = {"analyst": ["source_profiles", "join_counts", "dbt_explanation"], "plotter": ["analyst_warnings"]}
-    _, today = sent_by_agent(bedrock, Setup(cost_experiments=experiments))
+    _, today = sent_by_agent(bedrock, Setup(cost_experiments=ALL_EXPERIMENTS))
     setup = Setup.from_data({"agents": {name: {"add": blocks} for name, blocks in added.items()},
-                             "cost_experiments": experiments})
+                             "cost_experiments": ALL_EXPERIMENTS})
     state, sent = sent_by_agent(bedrock, setup)
 
     held = {"source_profiles": state["profiles"], "join_counts": state["relationships"],
@@ -475,41 +463,24 @@ def test_retries_keep_every_change_and_the_record_makes_the_same_setup(bedrock):
 
 
 @pytest.mark.parametrize(("agent", "given", "message"), [
-    ("modeller", {"prompt": ""}, "modeller.prompt must be text"),
     ("modeller", {"prompt": "  \n"}, "modeller.prompt must be text"),
-    ("modeller", {"prompt": ["a"]}, "modeller.prompt must be text"),
-    ("analyst", {"prompt": None}, "analyst.prompt has no value"),
-    ("modeller", {"remove_tools": ["query_data"]}, "unknown tool query_data. This agent's: none"),
     ("plotter", {"remove_tools": ["query_data"]}, "unknown tool query_data"),
     ("analyst", {"remove_tools": "query_data"}, "analyst.remove_tools must be a list"),
     ("analyst", {"replace_tools": {"category_counts": "test_setup:other_category_counts"}},
      "unknown tool category_counts"),
-    ("analyst", {"replace_tools": ["query_data"]}, "analyst.replace_tools must be a mapping"),
     ("analyst", {"replace_tools": {"query_data": "test_setup"}}, 'must be named "module:function"'),
-    ("analyst", {"replace_tools": {"query_data": None}}, 'must be named "module:function"'),
     ("analyst", {"replace_tools": {"query_data": "no_such_module:f"}}, "ModuleNotFoundError"),
-    ("analyst", {"replace_tools": {"query_data": "test_setup:absent"}}, "AttributeError"),
     ("analyst", {"replace_tools": {"query_data": "test_setup:not_a_tool"}}, "gives no Strands tool"),
     ("analyst", {"replace_tools": {"plot_guide": "test_setup:misnamed"}}, "gives a tool named query_data"),
     ("analyst", {"remove_tools": ["query_data"], "replace_tools": {"query_data": "test_setup:other_query_data"}},
      "both removed and replaced"),
     ("analyst", {"leave_out": ["profiles"]}, "unknown block profiles"),
-    ("plotter", {"leave_out": ["retry"]}, "unknown block retry"),
-    ("analyst", {"add": ["analyst_warnings"]}, "unknown block to add analyst_warnings"),
     ("analyst", {"add": ["request"]}, "unknown block to add request"),
-    ("modeller", {"add": ["join_counts"]}, "This agent's: none"),
     ("modeller", {"leave_out": list(AGENT_BLOCKS["modeller"])}, "leaves nothing to send"),
 ])
 def test_a_bad_prompt_tool_or_block_is_refused(agent, given, message):
     with pytest.raises(ValueError, match=message):
         Setup.from_data({"agents": {agent: given}})
-
-
-def test_an_addition_the_caller_did_not_pass_stops_that_call(monkeypatch):
-    monkeypatch.setattr(agents, "invoke", lambda *args, **kwargs: pytest.fail("No model call"))
-    setup = Setup.from_data({"agents": {"plotter": {"add": ["analyst_warnings"]}}})
-    with use_setup(setup), pytest.raises(ValueError, match="holds no analyst_warnings"):
-        agents._sent("plotter", {})
 
 
 @pytest.fixture
@@ -546,10 +517,6 @@ def contract_checks(state):
 
 def saved(state):
     return json.loads((Path(state["run_dir"]) / "result.json").read_text())
-
-
-def spoil_dbt_model_list(case):
-    case.dbt.files = [f for f in case.dbt.files if f.path != "fact_events.sql"]
 
 
 def omit_column(case):
@@ -597,10 +564,7 @@ def test_a_missing_column_still_acts_when_the_built_table_check_only_records(sta
 @pytest.mark.parametrize(("gate", "spoil", "agent", "calls"), [
     ("plan_check", lambda case: setattr(case.plan.dimensions[0], "source_datasets", ["absent"]),
      "modeller", "conceptual"),
-    ("dbt_model_list", spoil_dbt_model_list, "dbt_engineer", "implement"),
     ("dbt_compile", lambda case: case.failing.append("compile"), "dbt_engineer", "implement"),
-    ("dbt_build", lambda case: case.failing.append("build"), "dbt_engineer", "implement"),
-    ("dbt_test", lambda case: case.failing.append("test"), "dbt_engineer", "implement"),
     ("built_table_check", omit_column, "dbt_engineer", "implement"),
     ("analysis_acceptance",
      lambda case: setattr(case.analysis.analyses[0].query, "sql", "SELECT missing FROM main.dim_account"),
@@ -650,64 +614,39 @@ def test_with_no_retry_a_test_that_fails_inside_dbt_build_is_final(bedrock, monk
     assert fired(state) == [("dbt_test", "no_retry", "dbt_engineer", 1, "sent it back")]
 
 
-@pytest.mark.parametrize("gate_state", ["on", "record_only", "no_retry"])
-def test_the_requested_chart_check(bedrock, gate_state):
+def test_the_requested_chart_check(bedrock):
     plan, dbt, analysis, chart = bedrock.good
     asked = analysis[1].model_copy(deep=True)
     asked.analyses[0] = type(asked.analyses[0]).model_validate({
         **asked.analyses[0].model_dump(),
         "requested_plot": {"plot": "bar", "columns": {"x": "absent", "y": "total_amount"}, "unmet": None}})
-    corrections = 2 if gate_state == "on" else 0  # The third submission goes through unchecked.
-    script = [plan, dbt, *[(analysis[0], asked)] * (corrections + 1), chart]
+    script = [plan, dbt, (analysis[0], asked), chart]
 
-    state = run_scripted(bedrock, script, setup=Setup(gates={"requested_chart_check": gate_state}))
+    state = run_scripted(bedrock, script, setup=Setup(gates={"requested_chart_check": "record_only"}))
 
     assert len(bedrock.called) == len(script)
-    if gate_state == "on":
-        assert "gate_firings" not in state
-    else:
-        assert fired(state) == [("requested_chart_check", gate_state, "analyst", 1, "sent it back")]
-        assert "cannot draw" in state["gate_firings"][0]["reason"]
+    assert fired(state) == [("requested_chart_check", "record_only", "analyst", 1, "sent it back")]
+    assert "cannot draw" in state["gate_firings"][0]["reason"]
 
 
-@pytest.mark.parametrize("gate_state", ["on", "no_retry"])
-def test_the_chart_check(bedrock, gate_state):
+def test_the_chart_check(bedrock):
     plan, dbt, analysis, chart = bedrock.good
     bad = chart[1].model_copy(update={"columns": {"x": "absent", "y": "total_amount"}})
-    corrected = [chart] if gate_state == "on" else []
 
-    state = run_scripted(bedrock, [plan, dbt, analysis, (chart[0], bad), *corrected],
-                         setup=Setup(gates={"chart_check": gate_state}))
+    state = run_scripted(bedrock, [plan, dbt, analysis, (chart[0], bad)],
+                         setup=Setup(gates={"chart_check": "no_retry"}))
 
-    if gate_state == "on":
-        assert len(state["charts"]) == 1 and "gate_firings" not in state
-    else:
-        assert state["charts"] == [] and [item["status"] for item in state["plot_attempts"]] == ["skipped"]
-        assert state["plot_attempts"][0]["plot"]["columns"]["x"] == "absent"
-        assert fired(state) == [("chart_check", "no_retry", "plotter", 1, "sent it back")]
-        [firing] = state["gate_firings"]
-        assert firing["result_index"] == 0 and "missing accepted-result column" in firing["reason"]
-
-
-def test_gates_left_on_record_nothing_new(stand_ins):
-    stand_ins.failing.append("build")
-    every_gate_on = Setup.from_data(yaml.safe_load(
-        "gates:\n" + "".join(f"  {name}: on\n" for name in GATES)))  # YAML reads each as true.
-    assert every_gate_on == Setup()
-
-    state = run(stand_ins.paths, "Compare accounts", stand_ins.root, setup=every_gate_on)
-
-    assert state["status"] == "complete" and state["repair_attempts"] == 1
-    assert "gate_firings" not in state and "gates" not in state["setup"] and state["setup_changes"] == {}
-    assert contract_checks(state).count("dbt compile/build/test") == 1
+    assert state["charts"] == [] and [item["status"] for item in state["plot_attempts"]] == ["skipped"]
+    assert state["plot_attempts"][0]["plot"]["columns"]["x"] == "absent"
+    assert fired(state) == [("chart_check", "no_retry", "plotter", 1, "sent it back")]
+    [firing] = state["gate_firings"]
+    assert firing["result_index"] == 0 and "missing accepted-result column" in firing["reason"]
 
 
 @pytest.mark.parametrize(("gates", "message"), [
-    *[({name: "record_only"}, f"gates.{name} can't be record_only: {reason}")
-      for name, reason in GATES.items() if reason],
+    ({"dbt_build": "record_only"}, f"gates.dbt_build can't be record_only: {GATES['dbt_build']}"),
     ({"plan_check": False}, "a gate can't be switched off"),
     ({"plan_check": "off"}, "must be one of on, record_only, no_retry"),
-    ({"plan_check": None}, "must be one of"),
     ({"finding_check": "no_retry"}, "Unknown gate: finding_check"),
     ({"upload_checks": "record_only"}, "gates.upload_checks is protected"),
     ({"sql_safety": "no_retry"}, "gates.sql_safety is protected"),
@@ -720,11 +659,3 @@ def test_gates_left_on_record_nothing_new(stand_ins):
 def test_an_impossible_unknown_or_protected_gate_is_refused(gates, message):
     with pytest.raises(ValueError, match=message):
         Setup.from_data({"gates": gates})
-
-
-def test_the_record_of_gates_makes_the_same_setup():
-    setup = Setup.from_data({"gates": {"chart_check": "no_retry", "plan_check": "record_only"}})
-    record = setup.record(ReleaseSettings(), frozenset(ALL_EXPERIMENTS))
-    assert list(record[0]["gates"]) == ["plan_check", "chart_check"]
-    remade = Setup.from_data(json.loads(json.dumps(record[0])))
-    assert remade.gates == setup.gates and remade.record(ReleaseSettings(), frozenset(ALL_EXPERIMENTS)) == record

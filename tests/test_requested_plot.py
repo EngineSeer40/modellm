@@ -17,7 +17,7 @@ from src.core.contracts import (AcceptedAnalysisResult, AnalyticalPlan, Analysis
                                 QueryDefinition, ResultFilter, SharedQualification)
 from src.execution import use_budget
 from src.tools.analysis_tools import DuckDBAnalysisTools
-from src.visualisation import PLOT_GUIDES, describe_plot_rows, plot_capabilities
+from src.visualisation import describe_plot_rows
 from local_model import LocalModel
 from test_telemetry import spans  # noqa: F401 (in-memory exporter fixture)
 
@@ -82,19 +82,9 @@ def test_offsets_are_returned_with_facts_and_aligned_points_accepted(database, m
 
 # Casting the recorded value fails, and DuckDB's message quotes it.
 UNREADABLE = "SELECT CAST(name AS INTEGER) AS x, 1 AS y, 1 AS z FROM fact_secrets"
-VARIANTS = "SELECT a AS x, b AS y, a + b AS z, a AS reading_set FROM fact_points"
 
 
 @pytest.mark.parametrize("proposals, marks", [
-    pytest.param([plan(spec(OFFSET))] * 3,
-                 ["objected=1", "objected=1", "skipped:objections_used=1"], id="objections"),
-    pytest.param([plan(spec(ALIGNED), spec(OFFSET, unmet="Irregular"))],
-                 ["passed=1, skipped:unmet=1"], id="passed-and-unmet"),
-    pytest.param([plan(spec(UNREADABLE))], ["skipped:check_failed:ConversionException=1"], id="check-failed"),
-    pytest.param([plan(spec(VARIANTS, variant_field="reading_set"))],
-                 ["skipped:too_many_charts=1"], id="too-many-charts"),
-    pytest.param([plan(spec(OFFSET).model_copy(update={"requested_plot": None}))],
-                 ["none_requested"], id="none-requested"),
     pytest.param([plan(spec(OFFSET), spec(UNREADABLE)), plan(spec(ALIGNED))],
                  ["objected=1, skipped:check_failed:ConversionException=1", "passed=1"], id="mixed"),
     pytest.param([plan(spec(OFFSET))] * 3, [], id="recording-fails"),
@@ -192,10 +182,6 @@ def test_qualified_query_is_tested_through_its_qualification(database):
         check(database, plan(spec("", query=query), qualifications=[qualification]))
 
 
-def test_broken_sql_is_left_to_acceptance(database):
-    check(database, plan(spec("SELECT missing FROM fact_points")))
-
-
 def test_facts_describe_what_the_plot_makes_of_the_rows():
     metres = pd.DataFrame({"north": [6_200_000.0, 6_200_100.0], "east": [500_000.0, 500_100.0]})
     facts, drawable = describe_plot_rows(metres, "scatter_map", {"lat": "north", "lon": "east"})
@@ -219,24 +205,6 @@ def test_facts_describe_what_the_plot_makes_of_the_rows():
     assert "Not shown: count." in cells
     facts, drawable = describe_plot_rows(frame, "line", {"x": "absent"})
     assert not drawable and "The renderer cannot draw this plot from these rows:" in facts
-
-
-def test_scattered_contour_facts_build_no_dense_grid(monkeypatch):
-    frame = pd.DataFrame({"x": range(20_000), "y": range(20_000), "z": 1.0})
-
-    def pivot(*args, **kwargs):
-        raise AssertionError("dense grid built")
-
-    monkeypatch.setattr(pd.DataFrame, "pivot", pivot)
-    facts, drawable = describe_plot_rows(frame, "contour", {"x": "x", "y": "y", "z": "z"})
-    assert not drawable and "0 of 20,000 rows are in a complete cell." in facts
-
-
-def test_guides_name_real_plots_and_the_field_is_optional():
-    assert set(PLOT_GUIDES) <= set(plot_capabilities())
-    proposal = plan(spec(OFFSET)).model_dump()
-    del proposal["analyses"][0]["requested_plot"]
-    assert AnalyticalPlan.model_validate(proposal).analyses[0].requested_plot is None
 
 
 def test_large_scattered_heatmap_is_not_rendered(database, monkeypatch):

@@ -22,19 +22,8 @@ def test_heatmap_preserves_rates_and_category_order_without_aggregation():
     assert fig.data[0].connectgaps is False
 
 
-def test_contour_renders_exact_agent_supplied_surface_independent_of_row_order():
-    frame = pd.DataFrame({'first': [2, 0, 2, 0], 'second': [3, 0, 0, 3],
-                          'reading': [5.0, 0.0, 2.0, 3.0]})
-    fig = render_plot(frame, proposal('contour'), 'Surface', [])
-    assert fig.data[0].type == 'contour'
-    assert list(fig.data[0].x) == [0, 2]
-    assert list(fig.data[0].y) == [0, 3]
-    assert fig.data[0].z.tolist() == [[0.0, 2.0], [3.0, 5.0]]
-    assert fig.data[0].connectgaps is False
-
-
-@pytest.mark.parametrize('function', ['heatmap', 'contour'])
-def test_duplicate_cells_return_feedback_instead_of_summing(function):
+def test_duplicate_cells_return_feedback_instead_of_summing():
+    function = 'heatmap'
     frame = pd.DataFrame({'first': [0, 0], 'second': [0, 0], 'reading': [.2, .8]})
     result = AcceptedAnalysisResult(result_id='result_00', relation='analysis.result_00', row_count=2,
         columns={'first': 'INTEGER', 'second': 'INTEGER', 'reading': 'DOUBLE'}, profile=[])

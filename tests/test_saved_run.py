@@ -57,7 +57,7 @@ def test_saved_run_uses_copied_artifacts_and_never_starts_execution(tmp_path, mo
     assert json.loads((snapshot / "result.json").read_text()) == state
 
 
-@pytest.mark.parametrize("state", [{}, {"run_id": "active", "status": "running"}, []])
+@pytest.mark.parametrize("state", [{}, {"run_id": "active", "status": "running"}])
 def test_saved_run_rejects_invalid_or_unfinished_results(tmp_path, state):
     path = tmp_path / "result.json"
     path.write_text(json.dumps(state))

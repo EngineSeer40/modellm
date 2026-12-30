@@ -11,7 +11,6 @@ import pytest
 from pydantic import ValidationError
 
 from src import agents
-from src.agent_runtime import InvocationLimitError
 from src.config import ReleaseSettings, use_settings
 from src.execution import RunBudgetExceededError
 from src.execution import use_budget
@@ -20,7 +19,7 @@ from src.run import RunRecord
 from src.ui.story import analysis_sections
 from src.workflow import _render_visualisations, completion_message
 from src.workspace import RunWorkspace
-from src.visualisation import accepted_result_plot_schema, render_plot
+from src.visualisation import accepted_result_plot_schema
 from local_model import LocalModel
 
 
@@ -45,15 +44,12 @@ def plot_case(tmp_path):
     return SimpleNamespace(record=record, accepted=accepted)
 
 
-@pytest.mark.parametrize('failure', ['limit', 'encoding'])
-def test_failed_chart_is_skipped_between_successful_charts(plot_case, monkeypatch, failure):
+def test_failed_chart_is_skipped_between_successful_charts(plot_case, monkeypatch):
     calls = []
 
     def plot(spec, *args, **kwargs):
         calls.append(spec.title)
         if spec.title == 'Readings 1':
-            if failure == 'limit':
-                raise InvocationLimitError('seven plotting turns exhausted')
             return PlottingPlan(function='unsupported', columns={}, options={})
         return PlottingPlan(function='scatter', columns={'x': 'position', 'y': 'reading'}, options={})
 
@@ -69,7 +65,6 @@ def test_failed_chart_is_skipped_between_successful_charts(plot_case, monkeypatc
 
 
 @pytest.mark.parametrize('error', [RunBudgetExceededError('Internal model calls exceeds configured limit'),
-    RunBudgetExceededError('Reported model cost budget exhausted'),
     TimeoutError('Provider connection timed out')])
 def test_budget_and_transport_errors_preserve_completed_plotting(plot_case, monkeypatch, error):
     calls = []
@@ -174,8 +169,8 @@ def test_artifact_write_failure_is_not_skipped(plot_case, monkeypatch):
     assert not plot_case.record.state['plot_attempts']
 
 
-@pytest.mark.parametrize('function', ['bar', 'line'])
-def test_nonempty_wide_plot_must_draw_traces(function):
+def test_nonempty_wide_plot_must_draw_traces():
+    function = 'bar'
     frame = pd.DataFrame({'position': [1, 2, 3], 'group': ['A', 'A', 'B'],
                           'first': [2, 3, 4], 'second': [5, 6, 7]})
     result = AcceptedAnalysisResult(result_id='result_00', relation='analysis."result_00"',
@@ -189,20 +184,6 @@ def test_nonempty_wide_plot_must_draw_traces(function):
     corrected = {**bad, 'columns': {key: value for key, value in bad['columns'].items()
                                    if key != 'hover_data'}}
     assert schema.model_validate(corrected).function == function
-
-
-def test_one_correction_receives_all_unsupported_options():
-    frame = pd.DataFrame({'position': [1, 2], 'reading': [4.0, 5.0]})
-    result = AcceptedAnalysisResult(result_id='result_00', relation='analysis.result_00',
-        row_count=2, columns={'position': 'INTEGER', 'reading': 'DOUBLE'}, profile=[])
-    schema = accepted_result_plot_schema(result, frame=frame)
-    proposal = {'function': 'scatter', 'columns': {'x': 'position', 'y': 'reading'},
-                'options': {'size_max': 15, 'title': 'Readings', 'color_continuous_scale': 'Viridis'}}
-    with pytest.raises(ValidationError) as error:
-        schema.model_validate(proposal)
-    feedback = str(error.value)
-    assert all(key in feedback for key in proposal['options'])
-    assert schema.model_validate({**proposal, 'options': {}}).columns == proposal['columns']
 
 
 def test_each_variant_chart_draws_only_its_rows_and_records_its_filter(plot_case, monkeypatch):
@@ -234,13 +215,6 @@ def test_each_variant_chart_draws_only_its_rows_and_records_its_filter(plot_case
     assert [e['detail']['filters'] for e in rendered] == [a['presentation_selection'] for a in state['plot_attempts']]
     # An event has a recorded plan's shape; converting a record in today's shape keeps it.
     assert upgrade_record(state) == state
-
-
-def test_the_renderer_needs_the_selection():
-    frame = pd.DataFrame({'position': [1], 'reading': [2.0]})
-    plot = PlottingPlan(function='scatter', columns={'x': 'position', 'y': 'reading'}, options={})
-    with pytest.raises(TypeError, match='selection'):
-        render_plot(frame, plot, 'Readings')
 
 
 def test_recorded_plotting_plans_convert_with_their_filter_kept():

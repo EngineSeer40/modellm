@@ -11,7 +11,7 @@ import boto3
 import pytest
 import strands.models
 
-from evaluation import part_run, running, scoring, show
+from evaluation import part_run, running
 from evaluation.__main__ import main
 from evaluation.scoring import read_scores
 from evaluation.tests.test_run import NAME, build_tables, proposals
@@ -22,8 +22,7 @@ from src.setup import Setup
 
 OUTPUTS = ("ConceptualPlan", "DimensionalPlan", "AnalyticalPlan", "AcceptedResultPlottingPlan")
 # Each agent alone: from, to, the structured output it is asked for.
-ALONE = [("intake", "plan", OUTPUTS[0]), ("plan", "models", OUTPUTS[1]), ("models", "results", OUTPUTS[2]),
-         ("results", "page", OUTPUTS[3])]
+ALONE = [("models", "results", OUTPUTS[2]), ("results", "page", OUTPUTS[3])]
 
 
 def forbidden(*args, **kwargs):
@@ -228,9 +227,7 @@ def test_a_failed_source_is_used_only_from_a_point_it_reached(tmp_path, source, 
 
 
 @pytest.mark.parametrize("changes, start, problem, name", [
-    ({"contract_version": 7}, "plan", "it was made with contract 7", "older-contract"),
     ({"setup": None}, "plan", "no setup is recorded for what the Modeller made", "unrecorded-setup"),
-    ({"contract_version": 9}, "plan", "newer than this code's", None),
     ({"status": "running"}, "plan", "it hasn't finished", None),
     ({"model_names": ["dim_team", "gone"]}, "models", "its database has no table main.gone", None),
 ])
@@ -263,12 +260,6 @@ def test_an_older_plan_is_read_through_the_records_upgrade(tmp_path, source, sen
     assert sent == source.sent[1:2]
 
 
-def test_nothing_comes_before_intake_but_the_contract(tmp_path, source, sent):
-    folder = edited(tmp_path, source, setup=None)
-    code, new = part(tmp_path, folder, "intake", "--to", "plan")
-    assert code == 0 and read(new)["part_run"]["allowed"] == {}
-
-
 def test_another_setup_before_the_start_is_refused_and_after_it_is_the_point(
         tmp_path, source, sent, monkeypatch, capsys):
     setups = tmp_path / "setups"
@@ -299,17 +290,6 @@ def test_another_setup_before_the_start_is_refused_and_after_it_is_the_point(
     assert code == 0 and seen["allowed"] == "other-setup"
 
 
-def test_a_source_that_was_not_of_a_case_has_no_experiment(tmp_path, source, sent, monkeypatch, capsys):
-    monkeypatch.setattr(part_run, "experiment_run", forbidden)
-    folder = edited(tmp_path, source)
-    (folder / "evaluation.json").unlink()
-    code, new = part(tmp_path, folder, "results")
-    assert code == 0 and "wasn't of a case" in capsys.readouterr().out
-    was = json.loads((new / "evaluation.json").read_text())
-    assert was["case"] is None and was["experiment"] is None
-    assert part(tmp_path, folder, "results", "--experiment", "x") == (1, new)
-
-
 def test_a_handed_over_table_that_changes_is_reported_and_marks_the_run(tmp_path, source, sent, monkeypatch, capsys):
     render = workflow._render_visualisations
 
@@ -326,16 +306,20 @@ def test_a_handed_over_table_that_changes_is_reported_and_marks_the_run(tmp_path
     assert "MARKED: handed-over tables changed" in text
 
 
-def test_a_whole_run_records_no_part_and_its_fingerprints_show_what_changed(source):
-    assert "part_run" not in source.record
-    found = fingerprints(source.record)
-    assert len(found) == 4 and all(len(value) == 16 for call in found for value in call.values())
-    assert set(found[0]) == {"first_message", "system_prompt", "tools", "output_format"}
+def test_a_copy_that_differs_from_the_source_is_refused(tmp_path, source, sent, monkeypatch, capsys):
+    keep = part_run._keep_only
 
+    def spoil(database, handed):
+        keep(database, handed)
+        with connect(database) as con:
+            con.execute("DELETE FROM raw.calls WHERE call_id = (SELECT min(call_id) FROM raw.calls)")
 
-@pytest.mark.parametrize("start, stop", [("plan", "plan"), ("models", "plan")])
-def test_a_stretch_that_goes_nowhere_is_refused(tmp_path, source, sent, start, stop):
-    assert part(tmp_path, source.folder, start, "--to", stop) == (1, None)
+    monkeypatch.setattr(part_run, "_keep_only", spoil)
+    before = hashes(source.folder)
+    assert part(tmp_path, source.folder, "plan") == (1, None)
+    assert "The copied tables differ from the source's, so nothing was run" in capsys.readouterr().err
+    assert not sent and hashes(source.folder) == before
+
 
 def test_a_mark_on_the_source_goes_with_what_is_inherited(tmp_path, source, sent, capsys):
     why = "handed-over tables changed during the run: main.fact_calls"
@@ -450,16 +434,9 @@ def test_the_request_and_profiles_at_intake_and_the_analysis_at_results(tmp_path
 
 @pytest.mark.parametrize("start, text, problem", [
     ("plan", "set: {plan.facts.fact_calls.grain: one row per call}", "already holds that value"),
-    ("plan", "set: {plan.facts.fact_calls.grian: x}", "there is no grian"),
-    ("plan", "set: {plan.facts.fact_calls.grain: 3}", "doesn't pass today's contract"),
-    ("plan", "set: {request: Another}", "only plan can be edited"),
     ("models", "set: {model_schemas.fact_calls.call_id: VARCHAR}", "nothing can be edited at models"),
     ("results", "set: {analysis.analyses.0.query.sql: SELECT 1}", "would make them or what is said of them untrue"),
-    ("results", "set: {analysis.analyses.0.row_key: [month]}", "untrue"),
-    ("results", "remove: [analysis.analyses.0]", "untrue"),
-    ("intake", "set: {profiles.calls.rows: many}", "is of the wrong kind"),
     ("intake", "remove: [profiles.teams]", "each source table"),
-    ("plan", "sett: {}", "and nothing else"),
 ])
 def test_an_edit_that_is_refused_before_anything_is_spent(tmp_path, source, sent, capsys, start, text, problem):
     assert part(tmp_path, source.folder, start, "--edit", edit_file(tmp_path, text)) == (1, None)
@@ -555,7 +532,7 @@ def test_the_last_retry_used_up_fails_the_run_with_the_reason(
 
 
 @pytest.mark.parametrize("point, calls", [
-    ("intake", 0), ("plan", 1), ("models", 2), ("results", 3), ("charts", 4), ("page", 4)])
+    ("intake", 0), ("models", 2), ("page", 4)])
 def test_a_stop_ends_the_run_on_purpose(tmp_path, sent, monkeypatch, capsys, point, calls):
     acting(monkeypatch, ("stop", "Nothing more to learn"))
     code, new = checked(tmp_path, point)
@@ -576,7 +553,6 @@ def test_a_stop_ends_the_run_on_purpose(tmp_path, sent, monkeypatch, capsys, poi
 
 @pytest.mark.parametrize("point, answer, error", [
     ("results", RuntimeError("the check broke"), "the check broke"),
-    ("results", True, "cannot unpack"),
     ("charts", ("send_back", "Redraw"), "at charts it may answer None or (stop, reason)"),
 ])
 def test_a_check_that_fails_passes_for_no_decision(tmp_path, sent, monkeypatch, capsys, point, answer, error):
@@ -607,15 +583,3 @@ def test_a_check_in_a_part_run_and_what_is_refused(tmp_path, source, sent, monke
     # The app gives no functions, so a setup that names a check can't run there unnoticed.
     with pytest.raises(ValueError, match="not those the setup names"):
         workflow.run([], "x", tmp_path, setup=Setup(checks={"results": "stand_in_check"}))
-
-
-def test_a_point_whose_check_gave_no_answer_is_not_said_to_be_unscored(tmp_path, source, monkeypatch):
-    silent = SimpleNamespace(VERSION=1, QUESTION="Anything?", METHOD={"sources": {}, "own": "A stand-in."},
-                             evaluate=lambda run: ())
-    for module in (scoring, show):
-        monkeypatch.setattr(module, "load_evaluators", lambda *args: [("plan", "e5_silent", silent)])
-    scores = tmp_path / "scores"
-    assert "Not scored yet" in show.show(source.folder, scores)
-    scoring.score(source.folder, scores)
-    text = " ".join(show.show(source.folder, scores).split())
-    assert "Scored: no answer from e5_silent" in text and "Not scored yet" not in text

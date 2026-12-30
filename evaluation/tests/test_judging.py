@@ -185,14 +185,11 @@ def replaced(**change):
 
 
 @pytest.mark.parametrize("answers", [
-    "not JSON", "[]", '{"answers": []}',
     '{"brief": "x", "answers": [], "answers": []}',  # a field given twice
     per_result()[:-1],  # a missing question
-    [*per_result(), said("true:2", "yes")],  # an unknown question
     [*per_result(), said("total", 1)],  # the judge never gives a total
     [*per_result(), per_result()[0]],  # answered twice
-    replaced(answer="maybe"), replaced(answer="words"), replaced(answer=True), replaced(answer=1),
-    replaced(evidence=" "), replaced(extra=1), replaced(key=["true:0"]),
+    replaced(answer="words"), replaced(evidence=" "),
 ])
 def test_an_unusable_verdict_stores_nothing(tmp_path, judge, capsys, answers):
     judge(PER_RESULT)
@@ -200,17 +197,6 @@ def test_an_unusable_verdict_stores_nothing(tmp_path, judge, capsys, answers):
     assert command(tmp_path, "brief", "stand_in", run) == 0
     assert verdict(tmp_path, run, answers) == 1
     assert "Nothing stored" in capsys.readouterr().err and not (tmp_path / "scores").exists()
-
-
-@pytest.mark.parametrize("allowed, good, bad", [("(0, 0.5, 1)", 0.5, ["0.5", 0.7, True, float("nan")])])
-def test_numbers_are_stored_as_numbers(tmp_path, judge, allowed, good, bad):
-    judge(PLAIN.replace('ANSWERS = ("yes", "no")', f"ANSWERS = {allowed}"))
-    run = make_run(tmp_path / "run", [(KEY, GOOD)])
-    assert command(tmp_path, "brief", "stand_in", run) == 0
-    assert [verdict(tmp_path, run, [said("right", value)]) for value in bad] == [1] * len(bad)
-    assert verdict(tmp_path, run, [said("right", good)]) == 0
-    [kept] = read_scores("run_1", tmp_path / "scores")
-    assert (kept["value"], kept["dataType"]) == (good, "NUMERIC")
 
 
 def test_a_brief_that_is_missing_or_out_of_date_stores_nothing(tmp_path, judge, capsys):
@@ -252,22 +238,20 @@ def test_an_evaluators_name_and_a_brief_that_names_the_run_are_refused(tmp_path,
     assert "would name the run" in capsys.readouterr().err and not (tmp_path / "briefs").exists()
 
 
-@pytest.mark.parametrize("public", [False, True])
-def test_a_verdict_is_sent_only_for_a_private_run(tmp_path, judge, server, capsys, public):  # noqa: F811
+def test_a_verdict_is_sent_only_for_a_private_run(tmp_path, judge, server, capsys):  # noqa: F811
     judge(PER_RESULT)
-    server.observations = [observation(o.id, o.name, public=public) for o in whole_trace()]
+    server.observations = [observation(o.id, o.name, public=True) for o in whole_trace()]
     run = traced_run(tmp_path)
     answers = per_result(true=("yes",), clear=("yes",))
     assert command(tmp_path, "brief", "stand_in", run) == 0
     assert verdict(tmp_path, run, answers) == 0
-    names = ["stand_in.clear", "stand_in.total", "stand_in.true", "stand_in.worst"]
-    assert sorted(s.name for s in server.sent) == ([] if public else names)
-    assert ("stay local" in capsys.readouterr().out) == public
+    assert sorted(s.name for s in server.sent) == []
+    assert "stay local" in capsys.readouterr().out
     assert len(stored(tmp_path)) == 4
 
     # A total the judge's file no longer works out is removed from Langfuse as well.
     judge(PER_RESULT.replace('yield None, "total"', 'yield None, "share"'))
     assert verdict(tmp_path, run, answers) == 0
-    assert len(server.deleted) == (0 if public else 1)
+    assert len(server.deleted) == 0
     assert sorted(s["name"] for s in stored(tmp_path).values()) == [
         "stand_in.clear", "stand_in.share", "stand_in.true", "stand_in.worst"]

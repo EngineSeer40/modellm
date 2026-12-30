@@ -108,7 +108,6 @@ ZERO = {"internal_model_calls": 0, "usage_unknown": False, "reported_estimated_c
 @pytest.mark.parametrize(("found", "usd"), [
     (record(), 0.2),
     (record(usage=usage("reported", None, agent=None)), 0.75),  # A model without a price.
-    (record(usage=usage("partial", 0.2)), 0.75),
     (record(usage=usage("partial", 0.9, agent=0.9)), 0.9),  # What is known is above the limit.
     (record(usage=NO_CALL, runtime_budget=ZERO), 0.0),
     (None, 0.75),

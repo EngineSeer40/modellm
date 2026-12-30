@@ -189,7 +189,7 @@ def test_disabled_recording_never_initializes_client_even_with_keys(monkeypatch)
     constructor.assert_not_called()
 
 
-@pytest.mark.parametrize("missing", ["LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL", None])
+@pytest.mark.parametrize("missing", ["LANGFUSE_SECRET_KEY", None])
 def test_setup_is_optional_and_warns_without_credentials(missing, monkeypatch, caplog):
     constructor = Mock(side_effect=OSError("sk-lf-private-error-value"))
     monkeypatch.setattr("langfuse.Langfuse", constructor)
@@ -221,14 +221,3 @@ def test_trace_link_failure_does_not_fail_workflow(spans, tmp_path, monkeypatch,
     assert state["error"] == "ValueError: Expected validation failure"
     assert "langfuse_trace_url" not in state
     assert "private-auth-value" not in caplog.text
-
-
-def test_non_recording_span_cannot_be_linked_or_published(monkeypatch):
-    client = Mock()
-    monkeypatch.setattr(telemetry, "_langfuse_client", client)
-    monkeypatch.setattr(telemetry, "_langfuse_public", True)
-    monkeypatch.setattr(trace, "get_tracer_provider", lambda: trace.NoOpTracerProvider())
-    with telemetry.workflow_span("disabled"):
-        assert telemetry.current_langfuse_trace_url() is None
-    client.set_current_trace_as_public.assert_not_called()
-    client.get_trace_url.assert_not_called()

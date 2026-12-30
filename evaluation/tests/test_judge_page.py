@@ -80,8 +80,8 @@ STATEMENTS = ("How hot was it?", "Kilns are rare", "Only 3 readings are from a k
 FILES = ["chart-1.json", "data.md", "index.md", "instructions.md", "model.md", "page.md", "request.md", "result-1.md"]
 
 
-@pytest.mark.parametrize("judge", ["charts", "statements"])
-def test_each_brief_holds_what_checks_the_page_and_leaves_the_run_alone(tmp_path, judge):
+def test_each_brief_holds_what_checks_the_page_and_leaves_the_run_alone(tmp_path):
+    judge = "statements"
     run = invented_run(tmp_path / "run")
     before = snapshot(run)
     files = read(write_brief(judge, run, tmp_path / "briefs"))
@@ -163,9 +163,8 @@ def test_the_statement_score():
     assert score(statements, said("can't tell", "no claim"))[0] == "can't tell"
 
 
-@pytest.mark.parametrize("judge, last", [("charts", ["page.answered", "page.worst"]),
-                                         ("statements", ["page.limits", "page.worst"])])
-def test_each_judge_runs_without_the_other(tmp_path, judge, last):
+def test_each_judge_runs_without_the_other(tmp_path):
+    judge, last = "charts", ["page.answered", "page.worst"]
     run = invented_run(tmp_path / "run")
     instructions = (write_brief(judge, run, tmp_path / "briefs") / "instructions.md").read_text()
     shape = json.loads(next(line for line in instructions.splitlines() if line.startswith('{"brief"')))

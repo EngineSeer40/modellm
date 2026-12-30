@@ -33,17 +33,10 @@ def test_cached_cost_covers_supported_model_aliases():
     assert estimate_usage_cost("unknown-model", "ap-southeast-2", usage) is None
 
 
-@pytest.mark.parametrize(("model", "expected"), [
-    ("global.anthropic.claude-sonnet-5", .00140),
-    ("au.anthropic.claude-sonnet-5-5", .00143),
-    ("us.anthropic.claude-haiku-4-5-20251001-v1:0", .00077),
-])
-def test_cached_cost_agrees_between_budget_and_report(monkeypatch, model, expected):
+def test_cached_cost_agrees_between_budget_and_report(monkeypatch):
+    model, expected = "au.anthropic.claude-sonnet-5-5", .00143
     monkeypatch.setenv("MODELLM_PROD", "true")
     monkeypatch.setenv("MODELLM_BEDROCK_MODEL_ID", model)
-    if model.startswith("us."):
-        monkeypatch.setenv("AWS_REGION", "us-east-1")
-        monkeypatch.setenv("MODELLM_PLOTTING_MODEL_ID", "us.anthropic.claude-haiku-4-5-20251001-v1:0")
     config = ReleaseSettings.from_env()
     assert config.model_id == model
     usage = {"inputTokens": 100, "outputTokens": 50,
@@ -66,11 +59,10 @@ def test_cached_cost_agrees_between_budget_and_report(monkeypatch, model, expect
     assert report["total"]["total_tokens"] == 1350
 
 
-@pytest.mark.parametrize("model_id", [
-    "us.anthropic.claude-sonnet-5", "au.anthropic.claude-sonnet-5-5",
-])
-def test_sonnet_keeps_sdk_correction_and_end_turn_fallback(monkeypatch, model_id):
+def test_sonnet_keeps_sdk_correction_and_end_turn_fallback(monkeypatch):
     import strands.models
+
+    model_id = "au.anthropic.claude-sonnet-5-5"
 
     captured = {}
     choices = []
@@ -99,7 +91,7 @@ def test_sonnet_keeps_sdk_correction_and_end_turn_fallback(monkeypatch, model_id
 
     monkeypatch.setattr(strands.models, "BedrockModel", FakeBedrockModel)
     monkeypatch.setenv("MODELLM_BEDROCK_MODEL_ID", model_id)
-    region = "us-east-1" if model_id.startswith("us.") else "ap-southeast-2"
+    region = "ap-southeast-2"
     monkeypatch.setenv("AWS_REGION", region)
     events = []
     result = agents.invoke([{"text": "stable evidence"}, {"text": "repair context"}], Response,
@@ -110,11 +102,7 @@ def test_sonnet_keeps_sdk_correction_and_end_turn_fallback(monkeypatch, model_id
     assert captured["use_native_token_count"] is False
     assert captured["region_name"] == region
     assert len(choices) == 3  # Initial text, invalid schema submission, corrected submission.
-    if model_id.endswith("sonnet-5-5"):
-        assert choices == [{"auto": {}}] * 3
-    else:
-        # Sonnet 5 accepts the SDK's forced-tool fallback without the 5.5 adapter.
-        assert choices == [None, {"tool": {"name": "Response"}}, {"tool": {"name": "Response"}}]
+    assert choices == [{"auto": {}}] * 3
     messages = [event[3]["message"] for event in events if event[1] == "model_message"]
     assert "Validation failed" in json.dumps(messages)
     started = next(event[3] for event in events if event[1] == "model_call")

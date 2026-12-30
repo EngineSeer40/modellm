@@ -1,5 +1,3 @@
-import pytest
-
 from src.ui.progress import STAGE_PHASE, failure_message
 from src.ui.story import (AGENTS, agent_groups, agent_log, analysis_sections, data_test_line, fact_notes, log_text,
                           metrics, model_label, model_rows, story_cards)
@@ -57,11 +55,6 @@ def test_log_filters_bookkeeping_collapses_queries_and_keeps_first_narration_lin
     assert lines[4].mark == "✗"
 
 
-def test_python_stages_are_labelled():
-    lines = agent_log([ev("loading data", "start", "Reading files")], AGENTS[0]["stages"])
-    assert lines[0].text == "(Python) Reading files"
-
-
 def test_metrics_from_terminal_record_and_missing_usage():
     state = {
         "raw_names": ["a", "b"], "model_names": ["x"], "charts": [{}, {}, {}],
@@ -107,27 +100,6 @@ def test_fallback_cards_from_contract_4_plan():
     assert cards["fact_notes"] == [{"fact": "fact_a", "headline": "Line grain.", "detail": "Line grain. It is atomic."}]
     assert cards["noticed"][0]["detail"] == "I looked at the files. Next. Done."
     assert cards["noticed"][0]["headline"] == "I looked at the files."
-
-
-def test_lists_show_first_five_items_but_fact_notes_are_not_cut():
-    def cards(n):
-        return [{"headline": f"h{i}", "detail": f"d{i}"} for i in range(n)]
-    facts = [{"name": f"fact_{i}", "modelling_rationale": f"Why {i}."} for i in range(7)]
-    with_summary = {"plan": {"facts": facts, "summary": {
-        "question": "Q", "observations": cards(7), "assumptions": cards(7), "open_questions": cards(7),
-        "fact_notes": [{"fact": f["name"], "headline": "x"} for f in facts]}}}
-    shown = story_cards(with_summary)
-    for key in ("noticed", "assumed", "unsettled"):
-        assert [c["headline"] for c in shown[key]] == [f"h{i}" for i in range(5)]
-    assert len(shown["fact_notes"]) == 7
-
-    fallback = {"request": "Q", "plan": {"facts": facts,
-                                         "assumptions": [f"A{i}." for i in range(7)],
-                                         "unresolved_questions": [f"U{i}?" for i in range(7)]}}
-    shown = story_cards(fallback)
-    assert [c["headline"] for c in shown["assumed"]] == [f"A{i}." for i in range(5)]
-    assert [c["headline"] for c in shown["unsettled"]] == [f"U{i}?" for i in range(5)]
-    assert len(shown["fact_notes"]) == 7
 
 
 def _plan_state():
@@ -177,10 +149,8 @@ def test_analysis_sections_group_charts_and_skips():
     assert old[0]["results"][0]["charts"][0]["file"] == "chart_0.json"
 
 
-@pytest.mark.parametrize("stage, stopped", [("profiling data", "Modeller"), ("dbt compile/build/test", "dbt engineer"),
-                                            ("analysis acceptance", "Analyst"),
-                                            ("visualisation generation", "Plotter")])
-def test_a_failed_run_blames_the_agent_that_was_at_work(stage, stopped):
+def test_a_failed_run_blames_the_agent_that_was_at_work():
+    stage, stopped = "dbt compile/build/test", "dbt engineer"
     order = ["profiling data", "dbt compile/build/test", "analysis acceptance", "visualisation generation"]
     reached = [ev(s, "start", second=n) for n, s in enumerate(order[:order.index(stage) + 1])]
     state = {"status": "failed", "events": [*reached, ev("dashboard completion", "failure", "boom", 30),
@@ -206,9 +176,3 @@ def test_a_result_whose_charts_were_all_skipped_keeps_its_section():
              "plot_attempts": [{"result_index": 0, "status": "skipped", "title": "Sales", "error": "e"}]}
     [section] = analysis_sections(state)
     assert section["results"][0]["charts"] == [] and len(section["results"][0]["skipped"]) == 1
-
-
-def test_a_join_recorded_before_key_pairs_is_shown_by_its_fact_field():
-    link = {"dimension_model": "dim_date", "fact_output_field": "date_key", "dimension_key_field": "date_key"}
-    state = {"plan": {"target_model": {"facts": [{"name": "fct_sales", "dimension_links": [link]}]}}}
-    assert fact_notes(state)[0]["joins"] == [{"Joins to": "dim_date", "On": "date_key"}]

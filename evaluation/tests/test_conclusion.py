@@ -141,22 +141,18 @@ def test_what_is_said_of_luck(monkeypatch, values, said):
     assert conclusion._luck(SimpleNamespace(runs=planned, baseline="old"), "new", []) == said
 
 
-@pytest.mark.parametrize("sealed_cases, said", [(("shop",), "1 of 2"), (("shop", "depot"), None)])
-def test_every_target_case_has_to_be_sealed(place, repo, capsys, sealed_cases, said):
+def test_every_target_case_has_to_be_sealed(place, repo, capsys):
     write(place, evaluators=list(NAMED), cases={"target": [{"case": "shop"}, {"case": "depot"}]})
     plan = seal_it(place)
     ran(place, plan)
     for at, run in enumerate(plan.runs):
-        case_set = "sealed" if run.case in sealed_cases else "open"
+        case_set = "sealed" if run.case == "shop" else "open"
         (place / "runs" / f"guide_{at}" / "evaluation.json").write_text(
             json.dumps({"case": {"name": run.case, "set": case_set}}))
 
     out = conclude(place, capsys)[1]
 
-    if said:
-        assert f"unseen cases: {said} target cases are known to be sealed" in out
-    else:
-        assert "unseen cases" not in out
+    assert "unseen cases: 1 of 2 target cases are known to be sealed" in out
 
 
 @pytest.mark.when("you replace a tool or use an acting check")

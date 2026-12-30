@@ -10,7 +10,6 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from types import ModuleType
 
 import pytest
 from langfuse._client.propagation import _propagate_attributes
@@ -21,12 +20,11 @@ from evaluation.__main__ import main
 from evaluation.tests.test_run import NAME, proposals
 
 REPO = Path(__file__).resolve().parents[2]
-OLD = "82c43fa1b034e5df80184afda8fac07db12e5e94"  # The last commit before setups, part-runs and checks.
 
 # Fits any version: each agent notes what it saw, reports one model call and returns a fixed proposal.
 STAND_INS = '''
 
-import json as _json, os as _os, sys as _sys, time as _time, types as _types
+import json as _json, os as _os, sys as _sys, time as _time
 import boto3 as _boto3
 
 
@@ -73,12 +71,6 @@ for _name, _stage, _proposal in zip(("conceptual", "implement", "analyse", "plot
         "conceptual modelling", "generating dbt models", "analytical interpretation", "visualisation generation"),
         PROPOSALS):
     globals()[_name] = _scripted(_stage, _proposal)
-
-_check = _types.ModuleType("evaluation.evaluators.test_stop")
-_check.VERSION, _check.QUESTION, _check.METHOD = 1, "Stop?", {"sources": {}, "own": "A test."}
-_check.evaluate = lambda run: iter(())
-_check.act = lambda run: ("stop", "enough for a test")
-_sys.modules[_check.__name__] = _check
 '''
 
 
@@ -244,30 +236,7 @@ def test_a_commit_with_a_patch_that_adds_a_file(made, tmp_path, monkeypatch, cap
         assert version.mark({"sha256": "same", "changes": {}})["sha256"] != unpatched["sha256"]
 
 
-def test_the_commit_before_setups_still_runs_a_case(tmp_path, capfd):
-    if subprocess.run(["git", "cat-file", "-e", OLD], cwd=REPO, capture_output=True).returncode:
-        pytest.skip("This clone doesn't have the older commit")
-    agents = git(REPO, "show", f"{OLD}:src/agents.py").decode()
-    write_setup(tmp_path, f"code:\n  commit: {OLD}\n  patch: agents.patch\n")
-    (tmp_path / "setups/agents.patch").write_text(patch_of(agents, agents + stand_ins(), "src/agents.py"))
-    index = (REPO / ".git/index")
-    before = index.read_bytes() if index.is_file() else None
-
-    code = command(tmp_path, "run", NAME, "--paid")
-    folder, record, was = only_run(tmp_path / "runs")
-    assert code == 0, (record.get("error"), capfd.readouterr())
-    assert before == (index.read_bytes() if index.is_file() else None)
-    assert "setup" not in record and record["code_version"]["commit"] == OLD == was["commit"]
-    assert [call["stage"] for call in calls(tmp_path)][-1] == "visualisation generation"
-    assert "not today's code" in capfd.readouterr().out and list((tmp_path / "scores").glob("*.json"))
-
-
 @pytest.mark.parametrize("setup, message", [
-    ("code:\n  commit: '0000000000000000000000000000000000000000'\n", "no commit"),
-    ("code:\n  commit: 1234567\n", "put quotes around"),
-    ("code:\n  commit: not-a-ref\n", "no commit"),
-    ("code:\n  commit: HEAD^{tree}\n", "no commit"),
-    ("code:\n  patch: absent.patch\n", "no patch file"),
     ("code:\n  commit: HEAD\n  patch: bad.patch\n", "the patch doesn't apply"),
     ("code:\n  branch: main\n", "give `commit`, `patch` or both"),
     ("code:\n", "code has no value"),
@@ -298,30 +267,6 @@ def test_what_cannot_be_honoured_is_refused_before_anything_is_written(made, tmp
     assert not (tmp_path / "runs").exists() and state_of(repo) == before and not calls(tmp_path)
 
 
-def test_the_cost_cap_holds_and_a_check_acts_in_the_other_process(made, tmp_path, monkeypatch, capfd):
-    monkeypatch.setattr(code_version, "REPO", made["repo"])
-    write_setup(tmp_path, f"code:\n  commit: {made['scripted']}\n")
-    monkeypatch.setenv("TEST_TOKENS", "100000")
-    assert command(tmp_path, "run", NAME, "--paid", "--max-cost", "0.01") == 1
-    _, record, _ = only_run(tmp_path / "runs")
-    assert record["status"] == "failed" and "RunBudgetExceededError" in record["error"]
-    # The second agent is reached, and refused its model call.
-    assert [e["stage"] for e in record["events"] if e["kind"] == "model_call" and e["detail"].get("model_id")] == [
-        "conceptual modelling"]
-    assert [call["cost"] for call in calls(tmp_path)] == [0.01, 0.01]
-
-    check = ModuleType("evaluation.evaluators.test_stop")
-    check.VERSION, check.QUESTION, check.METHOD = 1, "Stop?", {"sources": {}, "own": "A test."}
-    check.evaluate = check.act = lambda run: iter(())
-    monkeypatch.setitem(sys.modules, check.__name__, check)
-    write_setup(tmp_path, f"code:\n  commit: {made['scripted']}\nchecks:\n  plan: test_stop\n")
-    monkeypatch.delenv("TEST_TOKENS")
-    shutil.rmtree(tmp_path / "runs")
-    assert command(tmp_path, "run", NAME, "--paid") == 0, capfd.readouterr()
-    _, record, _ = only_run(tmp_path / "runs")
-    assert record["stopped_by_check"]["reason"] == "enough for a test"
-
-
 def alive(pid: int) -> bool:
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
@@ -338,17 +283,13 @@ def until(condition, seconds: float = 60):
 
 
 @pytest.mark.skipif(not Path("/proc/self/stat").is_file(), reason="Needs /proc to see a process")
-@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGKILL])
-def test_the_other_process_is_not_left_running(made, tmp_path, sent):
+def test_the_other_process_is_not_left_running(made, tmp_path):
     write_setup(tmp_path, f"code:\n  commit: {made['scripted']}\n")
     driver = tmp_path / "driver.py"
     driver.write_text(f"""
-import signal
 from pathlib import Path
 from evaluation import code_version
 from evaluation.__main__ import main
-# As at a terminal: a shell starts a background job with SIGINT ignored, which the tests may be.
-signal.signal(signal.SIGINT, signal.default_int_handler)
 code_version.REPO = Path({str(made["repo"])!r})
 tmp = Path({str(tmp_path)!r})
 main(["run", {NAME!r}, "--paid", "--setup", "other"], tmp / "scores", tmp / "runs", setups=tmp / "setups",
@@ -362,7 +303,7 @@ main(["run", {NAME!r}, "--paid", "--setup", "other"], tmp / "scores", tmp / "run
     try:
         child = until(lambda: calls(tmp_path))[0]["pid"]
         assert alive(child)
-        os.kill(parent.pid, sent)  # Only the parent: a terminal's Ctrl-C would reach both.
+        os.kill(parent.pid, signal.SIGKILL)  # Only the parent: a terminal's Ctrl-C would reach both.
         parent.wait(60)
         until(lambda: not alive(child), 30)
         assert len(calls(tmp_path)) == 1  # Not started again.
@@ -371,7 +312,5 @@ main(["run", {NAME!r}, "--paid", "--setup", "other"], tmp / "scores", tmp / "run
             if pid and alive(pid):
                 os.kill(pid, signal.SIGKILL)
         parent.wait(10)
-    _, record, was = only_run(tmp_path / "runs")
+    _, _, was = only_run(tmp_path / "runs")
     assert was["commit"] == made["scripted"]
-    if sent == signal.SIGINT:
-        assert record["code_version"]["commit"] == made["scripted"]

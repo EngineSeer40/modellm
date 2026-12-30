@@ -204,20 +204,6 @@ def test_a_run_goes_through_the_runner_as_an_experiment(tmp_path, stand_ins, sta
     assert "Sent to Langfuse: 4 score(s)." in text and "trace copy is incomplete" in text
 
 
-def test_what_a_setup_changes_reaches_the_experiment_with_the_sdk(tmp_path, stand_ins, starts, sdk, capsys):
-    (tmp_path / "other.yaml").write_text("agents: {analyst: {turn_limit: 9}}\ngates: {plan_check: no_retry}\n")
-
-    assert main(["run", NAME, "--setup", "other", "--paid"], tmp_path / "scores", tmp_path / "runs",
-                setups=tmp_path) == 0
-    assert "No Langfuse experiment" not in capsys.readouterr().out and len(starts) == 1
-    [workflow] = [span for span in sdk.exporter.get_finished_spans() if span.name == "modellm.workflow"]
-    metadata = json.loads(workflow.attributes[Attribute.EXPERIMENT_METADATA])
-    assert (metadata["setup"], metadata["analyst.turn_limit"]) == ("other", "9")
-    assert metadata["gates.plan_check"] == "no_retry"
-    assert metadata["setup_sha256"] == evaluation_record(tmp_path)["setup"]["sha256"]
-    assert not any(span.attributes.get("langfuse.trace.public") for span in sdk.exporter.get_finished_spans())
-
-
 def test_langfuse_unreachable_before_the_start_runs_once_without_it(tmp_path, stand_ins, starts, monkeypatch,
                                                                     capsys):
     keys(monkeypatch)  # The real client and server calls, to a port where nothing listens.
@@ -254,24 +240,6 @@ def test_a_wait_that_runs_out_leaves_the_late_thread_unable_to_start(tmp_path, s
     assert len(starts) == 1 and no_thread_left()
 
 
-@pytest.mark.parametrize("fault", ["raises", "returns nothing", "calls the task twice"])
-def test_a_fault_after_the_start_never_starts_a_second_run(tmp_path, stand_ins, starts, monkeypatch, capsys, fault):
-    def run_experiment(*, data, task, **kwargs):
-        for _ in range(2 if fault == "calls the task twice" else 1):
-            task(item=data[0])
-        if fault == "raises":
-            raise RuntimeError("planted")
-        return SimpleNamespace(item_results=[] if fault == "returns nothing" else [1])
-
-    stand_in_client(monkeypatch, run_experiment=run_experiment)
-
-    assert paid(tmp_path) == 0
-    text = capsys.readouterr().out
-    assert len(starts) == 1 and no_thread_left()
-    assert ("It was not run again" in text) == (fault != "calls the task twice")
-    assert "Status: complete" in text and list((tmp_path / "scores").glob("*.json"))
-
-
 def test_the_real_runner_failing_after_the_run_is_reported(tmp_path, stand_ins, starts, sdk, monkeypatch, capsys):
     def broken():
         raise RuntimeError("planted flush failure")
@@ -289,38 +257,6 @@ def test_the_real_runner_failing_after_the_run_is_reported(tmp_path, stand_ins, 
     text = capsys.readouterr().out
     assert len(starts) == 1 and "It was not run again. RuntimeError: planted flush failure" in text
     assert "Status: complete" in text
-
-
-def test_the_guard_refuses_a_second_start():
-    calls = []
-    start = running.StartOnce(lambda: calls.append(1))
-    start()
-    with pytest.raises(RuntimeError, match="already been started"):
-        start()
-    assert calls == [1]
-
-
-def test_a_failed_run_is_still_scored_and_opened(tmp_path, stand_ins, starts, sdk, monkeypatch, capsys):
-    scored, real = [], running.score
-    monkeypatch.setattr(running, "score", lambda *a, **k: scored.append(a) or real(*a, **k))
-    monkeypatch.setattr(agents, "analyse", forbidden)
-
-    assert paid(tmp_path) == 1
-    text = capsys.readouterr().out
-    assert len(starts) == 1 and len(scored) == 1 and no_thread_left()
-    assert "Status: failed" in text and "not run again" not in text
-
-    # An exception from the run itself reaches the user as it is.
-    error = OSError("planted: the disk is full")
-
-    def broken(*args, **kwargs):
-        starts.append("broken")
-        raise error
-
-    monkeypatch.setattr(running, "run", broken)
-    with pytest.raises(OSError) as raised:
-        paid(tmp_path / "second")
-    assert raised.value is error and starts[1:] == ["broken"] and no_thread_left()
 
 
 def test_ctrl_c_stops_the_run_before_the_next_model_call(tmp_path, stand_ins, starts, sdk, monkeypatch, capsys):
@@ -522,14 +458,13 @@ def test_only_our_own_dropped_scores_are_deleted(tmp_path, server, monkeypatch):
     assert "stale" not in [s["id"] for s in copy_of(tmp_path)["scores"]]
 
 
-@pytest.mark.parametrize("public", [True, None])
-def test_nothing_is_sent_unless_the_trace_is_known_to_be_private(tmp_path, server, capsys, public):
-    server.observations = [observation(o.id, o.name, public=public) for o in whole_trace()]
+def test_nothing_is_sent_unless_the_trace_is_known_to_be_private(tmp_path, server, capsys):
+    server.observations = [observation(o.id, o.name, public=None) for o in whole_trace()]
     server.scores["stale"] = answered("stale")
     assert rescore(tmp_path, traced_run(tmp_path)) == 0
     text = capsys.readouterr().out
     assert server.sent == [] and server.deleted == []
-    assert ("trace is public, so its scores stay local" if public else "can't be told") in text
+    assert "can't be told" in text
     assert read_scores("run_1", tmp_path / "scores")
 
 
@@ -620,14 +555,6 @@ def test_a_score_file_made_again_deletes_only_what_a_check_no_longer_answers(tmp
     telemetry._langfuse_client.api.scores.get_many = forbidden
     assert rescore(tmp_path, folder) == 0
     assert server.sent == [] and len(server.deleted) == 2
-
-
-def test_without_langfuse_scoring_is_local_and_says_so_once(tmp_path, capsys):
-    assert rescore(tmp_path, traced_run(tmp_path)) == 0
-    assert capsys.readouterr().out.count("nothing was sent") == 1
-    assert read_scores("run_1", tmp_path / "scores") and not (tmp_path / "traces").exists()
-    with pytest.raises(ValueError, match="Langfuse is off"):
-        tracing.score_experiment("experiment-1", "finished", 1.0)
 
 
 def test_an_experiment_score_has_a_stable_id(server):

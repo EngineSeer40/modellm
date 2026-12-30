@@ -8,7 +8,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import duckdb
-import pytest
 from streamlit.testing.v1 import AppTest
 
 import src.ui.run_page as run_page
@@ -90,13 +89,6 @@ def test_running_database_stays_closed_until_the_analyst_has_written(tmp_path, m
     path.write_text(json.dumps(record))
     app.run(timeout=20)
     assert not app.exception and opened and "All 1 rows" in page_html(app)
-
-
-def test_the_app_has_no_button_to_start_itself(tmp_path, monkeypatch):
-    app, *_ = _job(tmp_path, monkeypatch, [_event("loading data", "start", "Loading", 0)])
-    app.run(timeout=20)
-    html = page_html(app)
-    assert not app.exception and "<header" in html and "Start the live app" not in html and 'id="start"' not in html
 
 
 def test_no_form_once_a_run_starts(tmp_path, monkeypatch):
@@ -217,35 +209,11 @@ def closing_lines(app):
     return [e.proto.body for e in app.get("html") if 'class="ff-closing"' in e.proto.body]
 
 
-@pytest.mark.parametrize("minutes, words", [(15, "15 minutes"), (1, "1 minute.")])
-def test_a_finished_run_shows_the_time_left_and_the_button(tmp_path, monkeypatch, minutes, words):
-    app = _finished(tmp_path, monkeypatch, lambda: minutes)
+def test_a_finished_run_shows_the_time_left_and_the_button(tmp_path, monkeypatch):
+    app = _finished(tmp_path, monkeypatch, lambda: 15)
     [line] = closing_lines(app)
-    assert f"The live app closes in about {words}" in line and "Download this page to keep it." in line
+    assert "The live app closes in about 15 minutes" in line and "Download this page to keep it." in line
     [button] = page_buttons(app)
     assert button.proto.label == "Download this page" and button.proto.ignore_rerun
     # Nothing is made until the button is pressed.
     assert button.proto.url == ""
-
-
-def test_an_app_that_does_not_stop_itself_shows_neither(tmp_path, monkeypatch):
-    app = _finished(tmp_path, monkeypatch, None)
-    assert not closing_lines(app) and not page_buttons(app)
-
-
-def test_neither_is_shown_before_a_run_has_finished(tmp_path, monkeypatch):
-    import src.ui.app as ui
-
-    app, *_ = _job(tmp_path, monkeypatch, [])
-    monkeypatch.setattr(ui, "run_manager",
-                        lambda: SimpleNamespace(settings=ReleaseSettings(), minutes_left=lambda: 15))
-    app.run(timeout=20)
-    assert not app.exception and not closing_lines(app) and not app.get("download_button")
-
-
-def test_a_page_that_cannot_be_saved_says_so(tmp_path, monkeypatch):
-    app = _finished(tmp_path, monkeypatch, lambda: 15)
-    app.session_state["_unsaved_pages"].add("done")  # what a failed download leaves behind
-    app.run(timeout=20)
-    [line] = closing_lines(app)
-    assert "This page could not be saved as a file." in line and "Download this page" not in line

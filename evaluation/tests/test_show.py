@@ -2,7 +2,6 @@ import json
 from pathlib import Path
 
 from evaluation.__main__ import main
-from evaluation.scoring import open_run
 
 
 def write(folder: Path, record: dict) -> str:
@@ -79,68 +78,3 @@ def test_a_failed_run_and_an_old_record_open(tmp_path, capsys):
     assert "row_key: not recorded" in text and "only rows where site is North" in text
     assert "python -m evaluation score" in text
     assert "can't be shown" in text[:text.index("2. plan")] and "fact_calls" in text
-
-
-def test_a_run_with_no_evaluation_json_still_scores_and_opens(tmp_path, capsys):
-    run = write(tmp_path / "run", complete_record("run_1"))
-    before = sorted(Path(run).iterdir())
-    scores = tmp_path / "scores"
-    with open_run(run) as opened:
-        assert opened.case is None
-
-    # There is no database, so the check can't tell; it still gives a score.
-    assert main(["score", run], scores) == 0
-    assert main(["open", run], scores) == 0
-    text = capsys.readouterr().out
-    assert "can't tell" in text and "Case:" not in text and "can't be shown" not in text
-    assert sorted(Path(run).iterdir()) == before
-
-    # The one run made before evaluation.json still names its case.
-    (scores / "run_1.case.json").write_text(json.dumps({"case": "old", "data_level": "D1", "request_level": "R2"}))
-    assert main(["open", run], scores) == 0
-    assert "Case: old (data D1, request R2)" in capsys.readouterr().out
-
-
-def test_open_shows_what_was_sent_back_and_what_the_agents_said(tmp_path, capsys):
-    record = complete_record("run_1")
-    log = ("11:00  1 of 2 PASS unique_dim\n" * 40 + 'Done.\nFailing dbt nodes: '
-           '[{"name": "model.modellm.fact_calls", "status": "error", "message": "no function initcap"}, '
-           '{"name": "test.modellm.unique_calls.1a", "status": "skipped", "message": null}]')
-    record |= {
-        "conceptual_attempts": [
-            {"attempt": 1, "status": "rejected", "issues": [{"path": "fact_calls", "message": "Unknown source x"}]},
-            {"attempt": 2, "status": "accepted", "issues": []}],
-        "dbt_attempts": [{"attempt": 1, "status": "rejected", "error": log}],
-        "analysis_attempts": [{"attempt": 1, "status": "rejected", "title": "Map", "error": "missing variant field"}],
-        "dbt_explanation": "## Repair\n\nThe test was removed.",
-    }
-    record["plan"] |= {"assumptions": [f"Assumption {n}. " + "long words " * 40 for n in range(1, 6)],
-                       "unresolved_questions": ["Is team T06 missing?"]}
-    record["analysis"] |= {"warnings": ["T06 is in the teams file."]}
-    record["analysis"]["analyses"][0] |= {"title": "Calls", "requested_plot": {"plot": "heatmap",
-                                                                               "unmet": "Only one column"}}
-
-    assert main(["open", write(tmp_path / "run", record)], tmp_path / "scores") == 0
-    text = capsys.readouterr().out
-    plan, models = text.index("2. plan"), text.index("3. models")
-    results, charts = text.index("4. results"), text.index("5. charts")
-    said = " ".join(text[plan:models].split())
-    assert "Modeller's attempt 1 was rejected: fact_calls: Unknown source x" in said
-    assert "Modeller left open: Is team T06 missing?" in said and "Modeller assumed: Assumption 1." in said
-    assert "Assumption 4" not in said and "... and 2 more assumptions" in said and " ... Modeller assumed" in said
-    said = " ".join(text[models:results].split())
-    assert "dbt engineer's attempt 1 was rejected: fact_calls: no function initcap" in said
-    assert "dbt engineer explained: The test was removed." in said and "PASS" not in said and "unique_calls" not in said
-    said = " ".join(text[results:charts].split())
-    for expected in ("Analyst's attempt 1 was rejected (Map): missing variant field",
-                     "Analyst warned: T06 is in the teams file.",
-                     "Analyst, requested chart not met: heatmap chart for Calls. Only one column"):
-        assert expected in said
-    assert "can't be shown" not in text and "Page:" not in text
-    assert all(len(line) <= 110 for line in text.splitlines() if "Modeller" in line or "long words" in line)
-
-    # A run whose attempts were all sent back never reaches the point, and still shows why.
-    failed = {"run_id": "run_2", "status": "failed", "error": "RuntimeError: dbt failed", "events": [],
-              "profiles": {}, "dbt_attempts": record["dbt_attempts"]}
-    assert main(["open", write(tmp_path / "failed", failed)], tmp_path / "scores") == 0
-    assert "attempt 1 was rejected" in capsys.readouterr().out

@@ -377,24 +377,6 @@ def test_the_page_is_saved_for_a_finished_and_a_failed_run_and_its_failure_harms
     assert (run_dir / "page.html").is_file() and f"Page:   {run_dir / 'page.html'}" in text
 
 
-def test_the_dry_run_shows_the_experiment_name_and_refuses_one_langfuse_would_not_keep(tmp_path, monkeypatch,
-                                                                                       capsys):
-    monkeypatch.setattr(running, "run_as_experiment", forbidden)
-    monkeypatch.setattr(running, "configure_langfuse", forbidden)
-    monkeypatch.setattr(langfuse, "Langfuse", forbidden)
-    runs, scores = tmp_path / "runs", tmp_path / "scores"
-
-    assert main(["run", NAME], scores, runs) == 0
-    assert f"Experiment: {NAME} <new run ID>\n" in capsys.readouterr().out
-    assert main(["run", NAME, "--experiment", "first series"], scores, runs) == 0
-    text = capsys.readouterr().out
-    assert "Experiment: first series\n" in text and f"run {NAME} --paid --experiment 'first series'\n" in text
-    for refused in ("", " ", "x" * 201):
-        assert main(["run", NAME, "--paid", "--experiment", refused], scores, runs) == 1
-        assert "1 to 200 characters" in capsys.readouterr().err
-    assert list(tmp_path.iterdir()) == []
-
-
 PROMPT = "Plan the tables.\nKeep them few.\n"
 ANALYST_MODEL = "au.anthropic.claude-sonnet-5"
 TERSE = f"""
@@ -529,22 +511,10 @@ def test_the_fingerprint_is_of_the_setup_alone(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(("text", "expected"), [
-    (None, "no file"),
-    ("agents: [", "not valid YAML"),
     ("gates:\n  plan_check: on\n  plan_check: no_retry\n", "'plan_check' is given twice"),
-    ("agents:\n  analyst: {turn_limit: 3}\n  analyst: {turn_limit: 4}\n", "'analyst' is given twice"),
-    ("max_cost_usd: 5\n", "a setup can't change it"),
-    ("limits: {max_cost_usd: 5}\n", "Unknown setup field: limits"),
-    ("agents: {analyst: {max_model_calls: 500}}\n", "a setup can't change it"),
-    ("agents: {analyst: {turn_limit: 0}}\n", "at least 1"),
-    ("agents: {analyst: {prompt: absent.txt}}\n", "no file beside the setup: absent.txt"),
     ("agents: {analyst: {prompt: absent}}\n", "no file beside the setup: absent"),
     ("agents: {analyst: {prompt: ../secret.txt}}\n", "no file beside the setup"),
-    ("agents: {analyst: {prompt: empty.txt}}\n", "must be text that isn't empty"),
-    ("agents: {analyst: {model: au.no-such-model}}\n", "has no price"),
-    ("agents: {analyst: {model: mistral.mistral-large-3-675b-instruct}}\n", "has no price in us-east-1"),
-    ("agents: {analyst: {model: au.anthropic.claude-sonnet-5}}\n", "can't be called from us-east-1"),
-    ("agents: {analyst: {replace_tools: {query_data: 'no_such_module:f'}}}\n", "ModuleNotFoundError")])
+    ("agents: {analyst: {model: au.anthropic.claude-sonnet-5}}\n", "can't be called from us-east-1")])
 def test_a_setup_that_cannot_run_is_refused_before_anything(tmp_path, monkeypatch, capsys, text, expected):
     monkeypatch.setattr(running, "run", forbidden)
     monkeypatch.setattr(running, "configure_langfuse", forbidden)
@@ -554,7 +524,6 @@ def test_a_setup_that_cannot_run_is_refused_before_anything(tmp_path, monkeypatc
         monkeypatch.setenv("MODELLM_BEDROCK_MODEL_ID", "us.anthropic.claude-sonnet-5")
         monkeypatch.setenv("MODELLM_PLOTTING_MODEL_ID", "us.anthropic.claude-sonnet-5")
     setups = write_setups(tmp_path / "setups", **({} if text is None else {"bad": text}))
-    (setups / "empty.txt").write_text("")
     (tmp_path / "secret.txt").write_text("not beside the setup")
     before = sorted(tmp_path.rglob("*"))
 

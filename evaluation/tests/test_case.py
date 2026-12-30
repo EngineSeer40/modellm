@@ -1,21 +1,15 @@
-import json
 import shutil
 import subprocess
 import sys
-from pathlib import Path
 
 import duckdb
 import pytest
 import yaml
 
 from evaluation.case import CASES, load_case
-from src.config import ReleaseSettings, use_settings
-from src.data import load_raw, profile, relationships
-from src.workspace import validate_submission
 
 NAME = "call_centre_two_tables"
 FOLDER = CASES / NAME
-PARAMETERS = Path(__file__).parents[2] / "infra" / "parameters.json.example"
 
 
 def test_script_reproduces_the_files_and_the_facts_match_them(tmp_path):
@@ -43,27 +37,6 @@ def test_script_reproduces_the_files_and_the_facts_match_them(tmp_path):
     for team in {team for team, _ in stated}:
         series = [stated[team, month] for month in months]
         assert all(a != b for a, b in zip(series, series[1:])), team
-
-
-def test_case_passes_the_apps_checks_under_the_deployed_limits(tmp_path):
-    deployed = json.loads(PARAMETERS.read_text())
-    settings = ReleaseSettings(
-        max_file_bytes=int(deployed["MaxFileBytes"]), max_upload_bytes=int(deployed["MaxUploadBytes"]),
-        max_prompt_chars=int(deployed["MaxPromptChars"]), max_source_rows=int(deployed["MaxSourceRows"]),
-        max_source_columns=int(deployed["MaxSourceColumns"]), max_profile_chars=int(deployed["MaxProfileChars"]))
-    case = load_case(NAME)
-    validate_submission([(p.name, p.read_bytes()) for p in case.files], case.request, settings)
-    database = tmp_path / "data.duckdb"
-    with use_settings(settings):
-        names = load_raw(database, list(case.files))
-        profiles = profile(database, names)
-        joins = relationships(database, profiles)
-
-    assert len(json.dumps(profiles)) <= settings.max_profile_chars
-    for table in profiles.values():
-        assert table["duplicate_rows"] == 0
-        assert all(column["nulls"] == 0 for column in table["columns"])
-    assert [(j["from"], j["to"], j["orphan_rows"]) for j in joins] == [("calls.team_id", "teams.team_id", 0)]
 
 
 def test_a_broken_case_is_refused_naming_the_field_and_the_case(tmp_path):

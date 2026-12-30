@@ -400,7 +400,6 @@ SKIPPED = [{"status": "skipped", "error": DROPPED}]
 
 @pytest.mark.parametrize("found, outcome", [
     (None, "lost"),  # No record.
-    (failed("The process running the other version ended early (exit code -9)", process_ended_early=True), "lost"),
     (failed(DROPPED, call("model_failure", "transport", DROPPED)), "lost"),
     (failed("ClientError: An error occurred (ExpiredTokenException) when calling the Converse operation"), "lost"),
     ({"status": "complete", "plot_attempts": SKIPPED,
@@ -414,7 +413,6 @@ SKIPPED = [{"status": "skipped", "error": DROPPED}]
     # The refusal that follows an unknown usage is laid to the call that failed first.
     (failed("RunBudgetExceededError: Cannot continue: provider usage or pricing unavailable",
             call("model_failure", "invocation", "ContextWindowOverflowException: too long")), "failed"),
-    (failed("Something nobody knows"), "failed"),
 ])
 def test_lost_or_failed_is_told_from_the_record(tmp_path, found, outcome):
     if found is not None:

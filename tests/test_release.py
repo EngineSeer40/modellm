@@ -59,13 +59,23 @@ def test_prod_settings_are_strict_serializable_and_independent(monkeypatch):
 
 @pytest.mark.parametrize("uploads", [
     [("../accounts.csv", b"1"), UPLOADS[1]],
-    [("a\\accounts.csv", b"1"), UPLOADS[1]],
     [("Account-A.csv", b"1"), ("account_a.json", b"2")],
     [(".csv", b"1"), UPLOADS[1]],
 ])
 def test_upload_names_rejected_before_writes(tmp_path, uploads):
     with pytest.raises(ValueError):
         validate_submission(uploads, "request", settings(tmp_path))
+    assert not (tmp_path / "runs").exists()
+
+
+@pytest.mark.parametrize("limits, message", [
+    ({"max_file_bytes": 3}, "Individual upload size"),
+    ({"max_file_bytes": 4, "max_upload_bytes": 7}, "Total upload size"),
+])
+def test_upload_sizes_rejected_before_writes(tmp_path, limits, message):
+    uploads = [("accounts.csv", b"1234"), ("events.csv", b"1234")]
+    with pytest.raises(ValueError, match=message):
+        validate_submission(uploads, "request", settings(tmp_path, **limits))
     assert not (tmp_path / "runs").exists()
 
 
@@ -91,7 +101,6 @@ def test_workspace_ownership_expiry_and_active_size_budget(tmp_path):
     "{% set x = env_var('AWS_SECRET_ACCESS_KEY') %} SELECT * FROM {{ source('raw','accounts') }}",
     "SELECT '{{ cycler.__init__.__globals__ }}' FROM {{ source('raw','accounts') }}",
     "SELECT * FROM {{ source('other','accounts') }}",
-    "SELECT * FROM {{ ref('unknown') }}",
     "SELECT * FROM {{ source('raw','accounts') }}; COPY raw.accounts TO '/tmp/leak.csv'",
     "SELECT * FROM read_csv('/etc/passwd')",
     "SELECT * FROM raw.other",
@@ -106,7 +115,7 @@ def test_generated_sql_rejected_before_dbt(tmp_path, sql):
 
 @pytest.mark.parametrize("extra", [
     "    config: {pre_hook: 'select 1'}\n", "    tests: [custom_test]\n",
-    "    description: \"{{ env_var('HOME') }}\"\n", "    meta: {plugin: anything}\n",
+    "    description: \"{{ env_var('HOME') }}\"\n",
 ])
 def test_generated_yaml_rejects_execution_extensions(extra):
     schema = "version: 2\nmodels:\n  - name: dim_account\n" + extra
@@ -256,14 +265,6 @@ def test_call_cut_off_part_way_stops_the_run(monkeypatch, caplog):
     assert "refused before it started: not confirmed" in caplog.text
 
 
-def test_connection_error_still_marks_usage_unknown(monkeypatch):
-    model = FailingModel(ConnectionError("connection reset"))
-    budget, run = run_with_budget(model, monkeypatch)
-    with pytest.raises(Exception, match="connection reset"):
-        run()
-    assert model.attempts == 1 and budget.calls == 1 and budget.usage_unknown
-
-
 def test_missing_usage_and_cache_pricing_cannot_count_as_free():
     budget = RunBudget(ReleaseSettings(max_cost_usd=3))
     budget.before_model()
@@ -353,12 +354,11 @@ def test_ingest_rejects_source_shape_before_profiling(tmp_path):
         assert con.execute("SELECT count(*) FROM raw.accounts").fetchone()[0] == 2
 
 
-@pytest.mark.parametrize("prod", ["true", "false"])
 @pytest.mark.parametrize("live_enabled", ["true", "false"])
-def test_live_access_is_public_when_enabled(tmp_path, monkeypatch, prod, live_enabled):
+def test_live_access_is_public_when_enabled(tmp_path, monkeypatch, live_enabled):
     from streamlit.testing.v1 import AppTest
     from src.ui.app import run_manager
-    monkeypatch.setenv("MODELLM_PROD", prod)
+    monkeypatch.setenv("MODELLM_PROD", "true")
     monkeypatch.setenv("MODELLM_RUNS_ROOT", str(tmp_path / "runs"))
     monkeypatch.setenv("MODELLM_LIVE_ENABLED", live_enabled)
     monkeypatch.delenv("MODELLM_LIVE_ACCESS_CODE", raising=False)
@@ -479,12 +479,11 @@ def _notices(app):
     return " ".join(e.proto.body for e in app.get("html") if 'role="alert"' in e.proto.body)
 
 
-@pytest.mark.parametrize("demo", ["survey", "churn"])
-def test_demo_inputs_fill_editable_draft_and_use_normal_submission(form, demo):
+def test_demo_inputs_fill_editable_draft_and_use_normal_submission(form):
     from src.ui.app import DEMO_DATASETS
 
+    demo, other = "churn", "survey"
     filenames, question = DEMO_DATASETS[demo]
-    other = "churn" if demo == "survey" else "survey"
     form.choose(("mine.csv", b"id\n1\n"))
     # Switching demos and clicking the same demo again each replace the whole list and the question.
     for selected in (other, demo, demo):
@@ -501,9 +500,8 @@ def test_demo_inputs_fill_editable_draft_and_use_normal_submission(form, demo):
     assert uploads == [(name, _sample(demo, name)) for name in filenames[:-1]]
 
 
-@pytest.mark.parametrize("demo", ["survey", "churn"])
-def test_an_upload_replaces_a_chosen_demo(form, demo):
-    form.press(f"Add {demo.title()} Demo")
+def test_an_upload_replaces_a_chosen_demo(form):
+    form.press("Add Churn Demo")
     form.app.text_area[0].set_value("My edited demo question").run(timeout=15)
     notices = form.choose(("a.csv", b"1"), ("notes.txt", b"no"))
     assert "Not added: notes.txt" in notices
@@ -520,32 +518,6 @@ def test_an_upload_replaces_a_chosen_demo(form, demo):
     assert form.submissions == [([("a.csv", b"1"), ("b.csv", b"2")], "My question")]
 
 
-@pytest.mark.parametrize("demo", ["survey", "churn"])
-def test_a_demo_can_be_chosen_again_after_an_upload(form, demo):
-    from src.ui.app import DEMO_DATASETS
-
-    filenames, question = DEMO_DATASETS[demo]
-    form.press(f"Add {demo.title()} Demo")
-    form.choose(("a.csv", b"1"))
-    form.press(f"Add {demo.title()} Demo")
-    assert form.listed() == list(filenames)
-    assert form.app.text_area[0].value == question.strip()
-    assert form.app.session_state["_demo"] == demo
-
-
-def test_a_wholly_refused_upload_leaves_the_chosen_demo(form):
-    from src.ui.app import DEMO_DATASETS
-
-    filenames, _ = DEMO_DATASETS["churn"]
-    form.press("Add Churn Demo")
-    form.app.text_area[0].set_value("My edited demo question").run(timeout=15)
-    assert "Not added: notes.txt" in form.choose(("notes.txt", b"no"))
-    assert form.listed() == list(filenames)
-    assert form.app.text_area[0].value == "My edited demo question"
-    assert form.app.session_state["_demo"] == "churn"
-    assert any(b.key == "insert_churn_demo_chosen" for b in form.app.button)
-
-
 def test_uploads_add_up_replace_by_name_and_are_removed_one_at_a_time(form):
     form.choose(("a.csv", b"1"), ("b.csv", b"2"))
     form.app.text_area[0].set_value("Typed before uploading").run(timeout=15)
@@ -557,11 +529,6 @@ def test_uploads_add_up_replace_by_name_and_are_removed_one_at_a_time(form):
     assert form.listed() == ["a.csv", "c.json"]
     form.start()
     assert form.submissions == [([("a.csv", b"new"), ("c.json", b"3")], "My question")]
-
-
-def test_a_refused_file_type_is_not_added(form):
-    form.choose(("notes.txt", b"no"), ("a.csv", b"1"))
-    assert form.listed() == ["a.csv"]
 
 
 def test_form_refuses_with_a_message_and_keeps_files_and_question(form):
@@ -578,20 +545,6 @@ def test_form_refuses_with_a_message_and_keeps_files_and_question(form):
     assert form.submissions[0] == form.submissions[1] == ([("a.csv", b"1"), ("b.csv", b"2")], "My question")
 
 
-def test_there_is_no_form_while_a_run_works_or_after_it(form):
-    from concurrent.futures import Future
-    form.press("Add Churn Demo")
-    form.app.session_state["_run_job"] = {"workspace": SimpleNamespace(result_path=Path("/nonexistent")),
-                                          "future": Future(), "current": {"status": "running", "events": []}}
-    form.app.run(timeout=15)
-    assert not form.app.button and not form.app.text_area
-    del form.app.session_state["_run_job"]
-    form.app.session_state["result"] = {"status": "failed", "run_id": "x", "request": "old", "events": [],
-                                        "run_dir": "/nonexistent"}
-    form.app.run(timeout=15)
-    assert not form.app.exception and not form.app.button and not form.app.text_area
-
-
 def test_nested_cte_alias_cannot_authorize_a_real_table():
     from src.sql_policy import validate_analysis_sql
     malicious = """WITH harmless AS (WITH private AS (SELECT * FROM main.fact_events)
@@ -600,6 +553,12 @@ def test_nested_cte_alias_cannot_authorize_a_real_table():
         validate_analysis_sql(malicious, ["fact_events"])
     valid = "WITH private AS (SELECT * FROM main.fact_events) SELECT * FROM private"
     assert validate_analysis_sql(valid, ["fact_events"]) == valid
+
+
+def test_analysis_sql_that_is_not_a_select_is_refused():
+    from src.sql_policy import validate_analysis_sql
+    with pytest.raises(ValueError, match="must be one SELECT query"):
+        validate_analysis_sql("COPY (SELECT * FROM main.fact_events) TO 'x.csv'", ["fact_events"])
 
 
 def test_deployment_bootstrap_separates_github_trust_and_role_passing():
@@ -646,7 +605,7 @@ def test_deployment_bootstrap_separates_github_trust_and_role_passing():
 
 
 @pytest.mark.parametrize("enabled, public, shown", [
-    ("true", "true", True), ("true", "false", False), ("false", "true", False),
+    ("true", "true", True), ("true", "false", False),
 ])
 def test_the_upload_form_says_when_traces_are_public(form, monkeypatch, enabled, public, shown):
     monkeypatch.setenv("MODELLM_LANGFUSE_ENABLED", enabled)

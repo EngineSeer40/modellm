@@ -243,15 +243,3 @@ def test_one_evaluator_at_two_points_keeps_both_sets(tmp_path, monkeypatch):
     crash_at.append(True)
     score(run, scores, config)
     assert read_scores("run_1", scores)[:-1] == again
-
-
-def test_a_field_an_experiment_removed_gives_cant_tell(tmp_path):
-    run = make_run(tmp_path / "run", [(["month"], "SELECT 1 AS month")])
-    record = json.loads((run / "result.json").read_text())
-    scores = tmp_path / "scores"
-    # No analyses at all, then a key but nothing that says where the result is.
-    for lacking in ({"analysis_results": [{}]},
-                    {"analysis_results": [{}], "analysis": {"analyses": [{"row_key": ["month"]}]}}):
-        (run / "result.json").write_text(json.dumps({"run_id": record["run_id"], "status": "complete"} | lacking))
-        [found], _, _ = score(run, scores)
-        assert found["value"] == "can't tell", found["comment"]

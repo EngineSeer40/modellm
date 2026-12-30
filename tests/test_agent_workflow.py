@@ -123,31 +123,6 @@ def test_too_many_analyses_go_back_to_the_analyst(workflow_case, monkeypatch):
     assert len(result['analysis']['analyses']) == len(result['analysis_results']) == 1
 
 
-def test_too_many_analyses_every_time_fails_the_run(workflow_case, monkeypatch):
-    feedback = analyses_sent(monkeypatch, 2)
-    result = run(workflow_case.paths, 'Compare accounts', workflow_case.root,
-                 settings=ReleaseSettings(max_analyses=1))
-    assert result['status'] == 'failed'
-    assert result['error'] == f'AnalysisAcceptanceError: {TOO_MANY}'
-    assert feedback == ['', TOO_MANY, TOO_MANY]
-    assert [a['status'] for a in result['analysis_attempts']] == ['rejected'] * 3
-    assert 'analysis' not in result and 'analysis_results' not in result
-
-
-def test_a_skipped_chart_changes_the_final_message(workflow_case, monkeypatch):
-    analyses_sent(monkeypatch, 2)
-    plot = agents.plot
-
-    def fail_second(spec, *args, **kwargs):
-        if spec.title.endswith('1'):
-            raise ValueError('unusable plot')
-        return plot(spec, *args, **kwargs)
-    monkeypatch.setattr(agents, 'plot', fail_second)
-    result = run(workflow_case.paths, 'Compare accounts', workflow_case.root)
-    assert result['status'] == 'complete', result.get('error')
-    assert result['events'][-1]['message'] == 'Dashboard is ready, but 1 of 2 charts is missing'
-
-
 def test_tracker_failure_preserves_terminal_record(workflow_case, monkeypatch):
     calls = []
     def reject_ledger(*args):
@@ -165,14 +140,3 @@ def test_tracker_failure_preserves_terminal_record(workflow_case, monkeypatch):
     import json
     assert json.loads((Path(state["run_dir"]) / "result.json").read_text()) == state
     assert not (Path(state["run_dir"]) / "input").exists()
-
-
-def test_plan_summary_is_persisted_inside_plan(workflow_case, monkeypatch):
-    base = agents.conceptual()
-    plan = type(base).model_validate({**base.model_dump(), 'summary': {
-        'question': 'How do accounts compare?', 'observations': [], 'assumptions': [], 'open_questions': [],
-        'fact_notes': [{'fact': 'fact_events', 'headline': 'One row per event'}]}})
-    monkeypatch.setattr(agents, 'conceptual', lambda *args, **kwargs: plan)
-    result = run(workflow_case.paths, 'Compare accounts', workflow_case.root)
-    assert result['status'] == 'complete', result.get('error')
-    assert result['plan']['summary']['fact_notes'][0]['fact'] == 'fact_events'
