@@ -66,6 +66,7 @@ class PlannedSetup:
     code: dict | None  # The version of the code it names.
     data: dict  # What its file holds, or would hold for one built by `vary`, with prompt texts in full.
     version: tuple | None  # For a setup that names code: the full commit, and the patch's bytes or None.
+    older_dbt: bool = False  # Its code is from before dbt_model_id, so runs the dbt engineer on model_id.
 
 
 @dataclass(frozen=True)
@@ -145,7 +146,8 @@ def load_plan(name: str, root: Path = EXPERIMENTS, *, setups: Path = SETUPS, cas
 
     settings = run_settings(Path(runs).resolve(), MAX_COST_USD)
     if sealed:
-        settings = replace(settings, **sealed["models"])  # The app's models as they were.
+        # The app's models as they were. Sealed without a dbt_model_id, the dbt engineer ran on model_id.
+        settings = replace(settings, **{"dbt_model_id": sealed["models"]["model_id"], **sealed["models"]})
         for entry in (entry for kind in data["cases"].values() for entry in kind if start):
             entry["source"] = sealed["sources"][entry["case"]]["folder"]
     chosen = _cases(data["cases"], start, cases, settings, refuse)
@@ -174,8 +176,8 @@ def load_plan(name: str, root: Path = EXPERIMENTS, *, setups: Path = SETUPS, cas
     if POINTS.index(last) > POINTS.index(RESULTS):
         agents.append("plotter")
     earlier = _earlier(runs)
-    estimates = {(run.case, run.setup): _estimate(earlier.get(run.case, ()), planned[run.setup].setup, agents,
-                                                  settings) for run in order}
+    estimates = {(run.case, run.setup): _estimate(earlier.get(run.case, ()), planned[run.setup].used, agents)
+                 for run in order}
     return Plan(name, data["question"], data.get("expect", ""), data.get("might_worsen", ""),
                 data.get("read_as", ""), float(cap), start, stop, baseline, planned,
                 _evaluators(data.get("evaluators", []), refuse, sealed and sealed["methods"]), order, estimates,
@@ -234,7 +236,8 @@ def seal(name: str, root: Path = EXPERIMENTS, *, series: Path = SERIES, setups: 
             record = {
                 "experiment": name, "sealed_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "cap_usd": plan.cap_usd,
-                "models": {"model_id": models.model_id, "plotting_model_id": models.plotting_model_id},
+                "models": {"model_id": models.model_id, "dbt_model_id": models.dbt_model_id,
+                           "plotting_model_id": models.plotting_model_id},
                 "setups": list(plan.setups),
                 "methods": methods_of(plan.evaluators),
                 "differs": {one.name: _things(one) for one in plan.setups.values()},  # As the person wrote them.
@@ -432,7 +435,7 @@ def _setups(data: dict, chosen, start, root: Path, settings, refuse) -> dict[str
     planned = {}
     for name, written in given.items():
         try:
-            fixed = None
+            fixed, older_dbt = None, False
             if written is None:
                 (setup, written), code = load_setup_and_data(name, root), load_code(name, root)
             else:
@@ -450,13 +453,14 @@ def _setups(data: dict, chosen, start, root: Path, settings, refuse) -> dict[str
                                  "of an experiment is made by a fixed version of the code")
             with exported(code, root) as version:
                 if version:
-                    used, fixed = version.mark(used), (version.commit, version.patch)
+                    theirs, older_dbt = version.settings(settings), not version.own_dbt_model
+                    used, fixed = version.mark(setup_record(name, setup, theirs)), (version.commit, version.patch)
                     for case, _, _ in chosen:
-                        version.check(settings, used, case={"name": case.name, "facts": case.facts},
+                        version.check(theirs, used, case={"name": case.name, "facts": case.facts},
                                       contract=CONTRACT_VERSION if start else None)
         except ValueError as error:
             refuse(f"setup '{name}': {error}")
-        planned[name] = PlannedSetup(name, setup, used, code, written, fixed)
+        planned[name] = PlannedSetup(name, setup, used, code, written, fixed, older_dbt)
     return planned
 
 
@@ -566,8 +570,12 @@ def _check_sources(chosen, planned: dict, start: str, stated: list, settings, re
             for agent, theirs in given["made_with"].items():
                 theirs = default[agent] if theirs is None else theirs
                 ours = _made_with(used["content"], used["tool_files"], agent, used.get("check_versions", {}), None)
+                # Where an older version's code alone gives the dbt engineer another model, that is the code too.
+                aside = {"code"}
+                if agent == "dbt_engineer" and one.older_dbt and ours["model"] == settings.model_id:
+                    aside.add("model")
                 if keys := [key for key in sorted(theirs.keys() | ours.keys())
-                            if key != "code" and theirs.get(key) != ours.get(key)]:
+                            if key not in aside and theirs.get(key) != ours.get(key)]:
                     changes.append(f"the {NAMES[agent]}'s {', '.join(keys)}")
             # No agent hands over at intake, so a check there is looked for on its own.
             if INTAKE in (one.setup.checks or {}) and INTAKE in before:
@@ -678,9 +686,9 @@ def _earlier(runs: Path) -> dict[str, list[list[dict]]]:
     return found
 
 
-def _estimate(earlier, setup: Setup, agents: list[str], settings) -> Estimate:
+def _estimate(earlier, used: dict, agents: list[str]) -> Estimate:
     """The mean, over earlier runs of the case, of what these agents cost with the models this setup gives them."""
-    wanted = {USAGE_NAMES[stage]: setup.model_id(stage, settings)
+    wanted = {USAGE_NAMES[stage]: used["content"]["agents"][agent]["model"]
               for stage, agent in STAGE_AGENTS.items() if agent in agents}
     costs, unknown = [], 0
     for usage in earlier:

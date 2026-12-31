@@ -16,7 +16,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from src.config import DEFAULT_MODEL, DEFAULT_PLOTTING_MODEL, ReleaseSettings, boolean
+from src.config import DEFAULT_DBT_MODEL, DEFAULT_MODEL, DEFAULT_PLOTTING_MODEL, ReleaseSettings, boolean
 from src.providers import SIMULATED_PROVIDER, get_provider
 from src.setup import STAGE_AGENTS, Setup
 from src.telemetry import configure_langfuse, flush_telemetry
@@ -70,6 +70,7 @@ def run_settings(runs: Path, max_cost: float) -> ReleaseSettings:
     settings = ReleaseSettings(
         region=os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION", "ap-southeast-2"),
         model_id=os.environ.get("MODELLM_BEDROCK_MODEL_ID") or DEFAULT_MODEL,
+        dbt_model_id=os.environ.get("MODELLM_DBT_MODEL_ID") or DEFAULT_DBT_MODEL,
         plotting_model_id=os.environ.get("MODELLM_PLOTTING_MODEL_ID") or DEFAULT_PLOTTING_MODEL,
         runs_root=str(runs), max_cost_usd=max_cost, **LIMITS)
     settings.validate()
@@ -122,8 +123,10 @@ def run_case(name: str, *, paid: bool, max_cost: float, runs: Path, scores: Path
     setup.check_prices(settings.region)
     setup.check_regions(settings.region)
     setup = choose_provider(setup, settings, paid=paid, simulated=simulated)
-    used = setup_record(chosen, setup, settings)
     with exported(load_code(chosen, setups), setups) as version:
+        if version:
+            settings = version.settings(settings)
+        used = setup_record(chosen, setup, settings)
         if version:
             used = version.mark(used)
             version.check(settings, used, case={"name": case.name, "facts": case.facts})
@@ -260,7 +263,8 @@ def write_evaluation(folder: Path, case: dict | None, settings: ReleaseSettings,
         "setup": {
             **used,
             # The app's own models, which the setup is compared with; the ones used are in "content".
-            "models": {"model_id": settings.model_id, "plotting_model_id": settings.plotting_model_id},
+            "models": {"model_id": settings.model_id, "dbt_model_id": settings.dbt_model_id,
+                       "plotting_model_id": settings.plotting_model_id},
             "region": settings.region,
             "limits": {name: getattr(settings, name) for name in ("max_cost_usd", *LIMITS)},
         },

@@ -20,7 +20,7 @@ from test_agent_workflow import workflow_case  # noqa: F401  (the fixture: two s
 
 from local_model import LocalModel
 from src import agents, workflow
-from src.config import DEFAULT_MODEL, DEFAULT_PLOTTING_MODEL, ReleaseSettings
+from src.config import DEFAULT_DBT_MODEL, DEFAULT_MODEL, DEFAULT_PLOTTING_MODEL, ReleaseSettings
 from src.context_cost import COST_EXPERIMENT_STAGES
 from src.core.prompt import ANALYSIS, CONCEPTUAL_MODEL, DIMENSIONAL_MODEL, PLOTTING
 from src.core.prompt.analysis import ANALYSIS_PREVIEW_GUIDANCE
@@ -196,9 +196,9 @@ def test_two_setups_one_after_the_other_leave_nothing_behind(bedrock, monkeypatc
                    cost_experiments=["conceptual_cache"])
 
     one = run_scripted(bedrock, setup=first)
-    assert bedrock.called == [MODELS["modeller"], DEFAULT_MODEL, DEFAULT_MODEL, DEFAULT_PLOTTING_MODEL]
+    assert bedrock.called == [MODELS["modeller"], DEFAULT_DBT_MODEL, DEFAULT_MODEL, DEFAULT_PLOTTING_MODEL]
     two = run_scripted(bedrock, setup=second)
-    assert bedrock.called == [DEFAULT_MODEL, DEFAULT_MODEL, MODELS["analyst"], DEFAULT_PLOTTING_MODEL]
+    assert bedrock.called == [DEFAULT_MODEL, DEFAULT_DBT_MODEL, MODELS["analyst"], DEFAULT_PLOTTING_MODEL]
     assert os.environ["MODELLM_COST_EXPERIMENTS"] == "not-an-experiment"
     assert current_setup() == Setup()
 
@@ -207,7 +207,7 @@ def test_two_setups_one_after_the_other_leave_nothing_behind(bedrock, monkeypatc
     assert (one["cost_experiments"], two["cost_experiments"]) == ([], ["conceptual_cache"])
     assert two["setup"] == {"cost_experiments": ["conceptual_cache"], "agents": {
         "modeller": {"model": DEFAULT_MODEL, "retry_limit": 1, "prompt": "default"},
-        "dbt_engineer": {"model": DEFAULT_MODEL, "retry_limit": 2, "prompt": "default"},
+        "dbt_engineer": {"model": DEFAULT_DBT_MODEL, "retry_limit": 2, "prompt": "default"},
         "analyst": {"model": MODELS["analyst"], "retry_limit": 0, "prompt": "default"},
         "plotter": {"model": DEFAULT_PLOTTING_MODEL, "turn_limit": 7, "prompt": "default"}}}
     assert two["setup_changes"] == {"agents": {"analyst": {"model": MODELS["analyst"], "retry_limit": 0}},
@@ -220,11 +220,12 @@ def test_two_setups_one_after_the_other_leave_nothing_behind(bedrock, monkeypatc
 def test_without_a_setup_the_deployed_environment_still_applies(bedrock, monkeypatch):
     monkeypatch.setenv("MODELLM_COST_EXPERIMENTS", "conceptual_cache")
     monkeypatch.setenv("MODELLM_BEDROCK_MODEL_ID", MODELS["modeller"])
+    monkeypatch.setenv("MODELLM_DBT_MODEL_ID", MODELS["dbt_engineer"])
     monkeypatch.setenv("MODELLM_PLOTTING_MODEL_ID", MODELS["plotter"])
 
     state = run_scripted(bedrock)
 
-    assert bedrock.called == [MODELS["modeller"]] * 3 + [MODELS["plotter"]]
+    assert bedrock.called == [MODELS[name] for name in ("modeller", "dbt_engineer")] + [MODELS["modeller"], MODELS["plotter"]]
     assert state["cost_experiments"] == state["setup"]["cost_experiments"] == ["conceptual_cache"]
     assert state["setup"]["agents"]["plotter"] == {"model": MODELS["plotter"], "turn_limit": 7,
                                                    "prompt": "default"}
@@ -310,13 +311,12 @@ def test_an_unknown_provider_is_refused_with_the_ones_there_are():
 def test_bedrock_leaves_the_record_and_fingerprint_as_before_there_were_providers(data):
     setup = Setup.from_data(data)
     sonnet = {"model": "au.anthropic.claude-sonnet-4-6", "prompt": "default"}
-    record = {"agents": {"modeller": {**sonnet, "retry_limit": 1}, "dbt_engineer": {**sonnet, "retry_limit": 2},
-                         "analyst": {**sonnet, "retry_limit": 2},
-                         "plotter": {"model": "au.anthropic.claude-haiku-4-5-20251001-v1:0", "prompt": "default",
-                                     "turn_limit": 7}},
+    haiku = {"model": "au.anthropic.claude-haiku-4-5-20251001-v1:0", "prompt": "default"}
+    record = {"agents": {"modeller": {**sonnet, "retry_limit": 1}, "dbt_engineer": {**haiku, "retry_limit": 2},
+                         "analyst": {**sonnet, "retry_limit": 2}, "plotter": {**haiku, "turn_limit": 7}},
               "cost_experiments": ALL_EXPERIMENTS}
     assert setup.record(ReleaseSettings(), frozenset(ALL_EXPERIMENTS)) == (record, {})
-    assert setup_record("default", setup, ReleaseSettings())["sha256"] == "c24e7cef7568ca11"
+    assert setup_record("default", setup, ReleaseSettings())["sha256"] == "9176d5b110455003"
 
 
 @pytest.mark.parametrize(("model", "region", "called"), [

@@ -14,6 +14,7 @@ Parameters:
   LangfuseBaseUrl: {Type: String, Default: 'https://jp.cloud.langfuse.com'}
   LangfusePublic: {Type: String, Default: 'true', AllowedValues: ['true', 'false']}
   ModelId: {Type: String, Default: 'au.anthropic.claude-sonnet-4-6'}
+  DbtModelId: {Type: String, Default: 'au.anthropic.claude-haiku-4-5-20251001-v1:0'}
   PlottingModelId: {Type: String, Default: 'au.anthropic.claude-haiku-4-5-20251001-v1:0'}
   BedrockResourceArns:
     Type: CommaDelimitedList
@@ -178,6 +179,7 @@ Resources:
             - {Name: MODELLM_RETENTION_SECONDS, Value: !Ref RetentionSeconds}
             - {Name: AWS_REGION, Value: !Ref 'AWS::Region'}
             - {Name: MODELLM_BEDROCK_MODEL_ID, Value: !Ref ModelId}
+            - {Name: MODELLM_DBT_MODEL_ID, Value: !Ref DbtModelId}
             - {Name: MODELLM_PLOTTING_MODEL_ID, Value: !Ref PlottingModelId}
             - {Name: MODELLM_COST_EXPERIMENTS, Value: !Ref CostExperiments}
             - {Name: MODELLM_LANGFUSE_ENABLED, Value: !If [HasLangfuseSecret, 'true', 'false']}

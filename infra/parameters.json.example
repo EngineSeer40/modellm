@@ -7,6 +7,7 @@
   "BedrockResourceArns": "PROFILE_ARN,DESTINATION_MODEL_ARN,OTHER_DESTINATION_MODEL_ARN",
   "LiveEnabled": "true",
   "ModelId": "au.anthropic.claude-sonnet-4-6",
+  "DbtModelId": "au.anthropic.claude-haiku-4-5-20251001-v1:0",
   "PlottingModelId": "au.anthropic.claude-haiku-4-5-20251001-v1:0",
   "CostExperiments": "conceptual_guidance,conceptual_cache,early_finding_validation,small_analysis_previews,offload_analysis,offload_finding",
   "Owner": "REPLACE",

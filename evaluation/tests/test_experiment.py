@@ -19,7 +19,7 @@ from evaluation.part_run import run_part
 from evaluation.tests.test_code_version import git
 from evaluation.tests.test_run import proposals
 from src import telemetry
-from src.config import DEFAULT_MODEL, DEFAULT_PLOTTING_MODEL
+from src.config import DEFAULT_DBT_MODEL, DEFAULT_MODEL, DEFAULT_PLOTTING_MODEL
 from src.core.contracts import CONTRACT_VERSION
 from src.database import connect
 
@@ -39,7 +39,8 @@ def offline(monkeypatch):
     monkeypatch.setattr(telemetry, "configure_langfuse", forbidden)
     monkeypatch.setattr(tracing, "run_as_experiment", forbidden)
     monkeypatch.setenv("MODELLM_COST_EXPERIMENTS", "")
-    for name in ("AWS_REGION", "AWS_DEFAULT_REGION", "MODELLM_BEDROCK_MODEL_ID", "MODELLM_PLOTTING_MODEL_ID"):
+    for name in ("AWS_REGION", "AWS_DEFAULT_REGION", "MODELLM_BEDROCK_MODEL_ID", "MODELLM_DBT_MODEL_ID",
+                 "MODELLM_PLOTTING_MODEL_ID"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -89,7 +90,7 @@ def earlier_run(place, run_id, case, costs, *, models=None, partial=False, statu
     folder = place / "runs" / run_id
     folder.mkdir()
     usage = [{"agent": agent, "estimated_cost_usd": cost, "partial": partial,
-              "models": models.get(agent, DEFAULT_PLOTTING_MODEL if agent == "Plotting" else DEFAULT_MODEL)}
+              "models": models.get(agent, {"dbt": DEFAULT_DBT_MODEL, "Plotting": DEFAULT_PLOTTING_MODEL}.get(agent, DEFAULT_MODEL))}
              for agent, cost in costs.items()]
     (folder / "evaluation.json").write_text(json.dumps({"case": {"name": case}}))
     (folder / "result.json").write_text(json.dumps(
@@ -475,6 +476,12 @@ def test_sealing_fixes_the_setups_and_the_code(place, repo):
     assert again.setups["asked"].setup.analyst.prompt == PROMPT
     assert again.setups["default"].setup.analyst.turn_limit is None
     assert version_of(again, "default") == at_start
+    # Sealed before the dbt engineer had a model of its own: it ran on model_id.
+    older = {name: model for name, model in record["models"].items() if name != "dbt_model_id"}
+    one = {"models": older, "setups": ["default"], "runs": [r for r in record["runs"] if r["setup"] == "default"]}
+    planned = load_plan("guide", place / "experiments", setups=place / "setups", cases=place / "cases",
+                        runs=place / "runs", sealed={**record, **one}).setups
+    assert planned["default"].used["content"]["agents"]["dbt_engineer"]["model"] == DEFAULT_MODEL
 
 
 @pytest.mark.when("you use a patch without naming a commit")

@@ -59,7 +59,8 @@ def offline(patch):
     patch.setenv("MODELLM_LANGFUSE_ENABLED", "false")
     patch.setenv("MODELLM_LANGFUSE_PUBLIC", "true")
     patch.setenv("MODELLM_COST_EXPERIMENTS", "")
-    for name in ("AWS_REGION", "AWS_DEFAULT_REGION", "MODELLM_BEDROCK_MODEL_ID", "MODELLM_PLOTTING_MODEL_ID"):
+    for name in ("AWS_REGION", "AWS_DEFAULT_REGION", "MODELLM_BEDROCK_MODEL_ID", "MODELLM_DBT_MODEL_ID",
+                 "MODELLM_PLOTTING_MODEL_ID"):
         patch.delenv(name, raising=False)
     patch.setattr(workflow, "run_dbt", build_tables)
 

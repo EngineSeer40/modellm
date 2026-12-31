@@ -50,7 +50,7 @@ from .usage import PRICES, REGIONAL_PRICES
 class AgentSetup:
     """None leaves today's value."""
 
-    model: str | None = None  # Today's: the deployed model_id, or plotting_model_id for the Plotter.
+    model: str | None = None  # Today's: the deployed model_id; dbt_model_id or plotting_model_id for theirs.
     turn_limit: int | None = None
     retry_limit: int | None = None
     prompt: str | None = None
@@ -198,7 +198,8 @@ class Setup:
         name = STAGE_AGENTS.get(stage)
         if name and getattr(self, name).model:
             return getattr(self, name).model
-        return settings.plotting_model_id if stage == "visualisation generation" else settings.model_id
+        own = {"generating dbt models": settings.dbt_model_id, "visualisation generation": settings.plotting_model_id}
+        return own.get(stage, settings.model_id)
 
     def limits(self, name: str) -> dict[str, int] | None:
         """The agent's invocation limits, as the SDK takes them."""

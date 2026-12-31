@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 DEFAULT_MODEL = "au.anthropic.claude-sonnet-4-6"
+DEFAULT_DBT_MODEL = "au.anthropic.claude-haiku-4-5-20251001-v1:0"
 DEFAULT_PLOTTING_MODEL = "au.anthropic.claude-haiku-4-5-20251001-v1:0"
 
 
@@ -25,6 +26,7 @@ class ReleaseSettings:
     runs_root: str = "runs"
     region: str = "ap-southeast-2"
     model_id: str = DEFAULT_MODEL
+    dbt_model_id: str = DEFAULT_DBT_MODEL
     plotting_model_id: str = DEFAULT_PLOTTING_MODEL
     max_file_bytes: int | None = None
     max_upload_bytes: int | None = None
@@ -76,6 +78,7 @@ class ReleaseSettings:
                        runs_root=str(Path(os.environ.get("MODELLM_RUNS_ROOT", "/data/runs" if prod else "runs")).resolve()),
                        region=os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION", "ap-southeast-2"),
                        model_id=os.environ.get("MODELLM_BEDROCK_MODEL_ID") or DEFAULT_MODEL,
+                       dbt_model_id=os.environ.get("MODELLM_DBT_MODEL_ID") or DEFAULT_DBT_MODEL,
                        plotting_model_id=os.environ.get("MODELLM_PLOTTING_MODEL_ID") or DEFAULT_PLOTTING_MODEL,
                        daily_count_parameter=os.environ.get("MODELLM_DAILY_COUNT_PARAMETER") or None,
                        **values)
@@ -89,7 +92,7 @@ class ReleaseSettings:
                 raise ValueError(f"{field.name} must be positive")
         if self.max_cost_usd is not None:
             from .usage import PRICES, REGIONAL_PRICES
-            for model in (self.model_id, self.plotting_model_id):
+            for model in (self.model_id, self.dbt_model_id, self.plotting_model_id):
                 if model not in PRICES and (model, self.region) not in REGIONAL_PRICES:
                     raise ValueError(f"No cost estimate available for configured model: {model}")
 

@@ -19,7 +19,7 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from io import BytesIO
 from pathlib import Path
 
@@ -41,6 +41,16 @@ class Version:
     folder: Path  # The exported code.
     patch: bytes | None
     lines: dict  # What the dry run, the metadata and `open` say, by name.
+
+    @property
+    def own_dbt_model(self) -> bool:
+        """Whether this version has a dbt_model_id. One from before it runs the dbt engineer on model_id."""
+        config = self.folder / "src/config.py"
+        return config.is_file() and "dbt_model_id" in config.read_text(encoding="utf-8")
+
+    def settings(self, settings):
+        """The settings as this version uses them, which its setup's record must be made with."""
+        return settings if self.own_dbt_model else replace(settings, dbt_model_id=settings.model_id)
 
     def mark(self, used: dict) -> dict:
         """The setup's record with the version in it, and in its fingerprint."""
@@ -109,7 +119,8 @@ class Version:
         names = ("region", "model_id", "plotting_model_id", "runs_root", "max_cost_usd", "run_seconds",
                  "max_model_calls", "max_output_tokens", "max_analyses", "max_charts", "max_file_bytes",
                  "max_upload_bytes", "max_prompt_chars", "max_source_rows", "max_source_columns",
-                 "max_profile_chars", "retention_seconds", "workspace_bytes")
+                 "max_profile_chars", "retention_seconds", "workspace_bytes",
+                 *(["dbt_model_id"] if self.own_dbt_model else []))
         return {"folder": str(self.folder), "settings": {name: getattr(settings, name) for name in names},
                 "setup": given, "checks": bool(given.get("checks")), "case": case, "contract": contract}
 

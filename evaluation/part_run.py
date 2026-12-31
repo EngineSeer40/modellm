@@ -72,8 +72,10 @@ def run_part(source: str, *, start: str, stop: str = PAGE, paid: bool, max_cost:
     setup.check_prices(settings.region)
     setup.check_regions(settings.region)
     setup = choose_provider(setup, settings, paid=paid, simulated=simulated)
-    used = setup_record(chosen, setup, settings)
     with exported(load_code(chosen, setups), setups) as version:
+        if version:
+            settings = version.settings(settings)
+        used = setup_record(chosen, setup, settings)
         if version:
             used = version.mark(used)
         return _run_part(source, settings, setup, used, version, start=start, stop=stop, paid=paid,

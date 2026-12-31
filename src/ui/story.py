@@ -13,7 +13,7 @@ AGENTS = (
     {"name": "Modeller", "model_key": "model_id",
      "stages": ("loading data", "profiling data", "inferring relationships", "conceptual modelling"),
      "description": "Designs the data model from the question and data"},
-    {"name": "dbt engineer", "model_key": "model_id",
+    {"name": "dbt engineer", "model_key": "dbt_model_id",
      "stages": ("generating dbt models", "dbt compile/build/test", "validation and repair"),
      "description": "Writes, builds and tests the dbt models"},
     {"name": "Analyst", "model_key": "model_id",
@@ -73,6 +73,8 @@ def agent_groups(state: dict) -> list[dict]:
     working, done, failed) from events, record keys and settings."""
     events = state.get("events", [])
     settings = state.get("release_settings") or {}
+    # A record from before the dbt engineer had a model of its own: it ran on model_id.
+    settings = {"dbt_model_id": settings.get("model_id"), **settings}
     run_status = state.get("status", "running")
     # "dashboard completion" ends every run, whichever agent was at work: it says nothing about the Plotter.
     last = next((i for e in reversed(events) if e.get("stage") != "dashboard completion"

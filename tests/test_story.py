@@ -26,7 +26,10 @@ def test_agent_durations_models_and_status():
     groups = agent_groups(state)
     assert [g["status"] for g in groups] == ["complete", "running", "pending", "pending"]
     assert groups[0]["seconds"] == 20 and groups[1]["seconds"] == 30
+    # A record with no dbt_model_id is from before the dbt engineer had one: it ran on model_id.
     assert [g["model"] for g in groups] == ["Sonnet 4.6", "Sonnet 4.6", "Sonnet 4.6", "Haiku 4.5"]
+    newer = {"release_settings": {**state["release_settings"], "dbt_model_id": "au.anthropic.claude-haiku-4-5-x"}}
+    assert [g["model"] for g in agent_groups(state | newer)][:3] == ["Sonnet 4.6", "Haiku 4.5", "Sonnet 4.6"]
     assert agent_groups({**state, "status": "failed"})[1]["status"] == "failed"
     assert model_label("custom-model") == "custom-model"
 

@@ -18,6 +18,7 @@ from opentelemetry import trace
 from evaluation import code_version, running
 from evaluation.__main__ import main
 from evaluation.tests.test_run import NAME, proposals
+from src.config import DEFAULT_DBT_MODEL, DEFAULT_MODEL
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -55,6 +56,8 @@ def _scripted(stage, proposal):
         if _os.environ.get("TEST_HANG"):
             _time.sleep(600)
         model = settings.plotting_model_id if stage == "visualisation generation" else settings.model_id
+        if stage == "generating dbt models":
+            model = getattr(settings, "dbt_model_id", model)
         tokens = int(_os.environ.get("TEST_TOKENS", "1000"))
         current_budget().before_model()
         current_budget().record_response({"metadata": {"usage": {"inputTokens": tokens, "outputTokens": tokens}}},
@@ -125,7 +128,7 @@ def made(tmp_path_factory):
 def offline(monkeypatch, tmp_path):
     """Also for the version's process, which gets this environment: no key works and no address answers."""
     for name in ("AWS_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION", "MODELLM_BEDROCK_MODEL_ID",
-                 "MODELLM_PLOTTING_MODEL_ID", "TEST_HANG", "TEST_TOKENS"):
+                 "MODELLM_DBT_MODEL_ID", "MODELLM_PLOTTING_MODEL_ID", "TEST_HANG", "TEST_TOKENS"):
         monkeypatch.delenv(name, raising=False)
     for name in ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"):
         monkeypatch.setenv(name, str(tmp_path / "none"))
@@ -149,6 +152,26 @@ def write_setup(tmp_path: Path, text: str, name: str = "other") -> Path:
 
 def command(tmp_path: Path, *words) -> int:
     return main([*words, "--setup", "other"], tmp_path / "scores", tmp_path / "runs", setups=tmp_path / "setups")
+
+
+def without_dbt_model(repo: Path, commit: str) -> str:
+    """A patch that makes src/ as it was before the dbt engineer had a model of its own."""
+    patch = ""
+    for path in ("src/config.py", "src/setup.py"):
+        now = git(repo, "show", f"{commit}:{path}").decode()
+        before = "".join(line for line in now.splitlines(True)
+                         if not line.lstrip().startswith(("dbt_model_id", "DEFAULT_DBT_MODEL")))
+        before = before.replace("self.dbt_model_id, ", "").replace(
+            '"generating dbt models": settings.dbt_model_id, ', "")
+        assert before != now and "dbt_model_id=" not in before and "settings.dbt_model_id" not in before
+        patch += patch_of(now, before, path)
+    return patch
+
+
+def dbt_model(record: dict, was: dict) -> set[str]:
+    """Each thing that says which model the dbt engineer used."""
+    [used] = [row["models"] for row in record["usage"]["agents"] if row["agent"] == "dbt"]
+    return {used, was["setup"]["content"]["agents"]["dbt_engineer"]["model"], was["setup"]["models"]["dbt_model_id"]}
 
 
 def only_run(runs: Path) -> tuple[Path, dict, dict]:
@@ -188,6 +211,7 @@ def test_a_commit_runs_in_its_own_process_and_folder_and_then_in_part(made, tmp_
         assert (call["carried"]["langfuse.experiment.id"], call["carried"]["langfuse.environment"]) == (
             "e1", "sdk-experiment")
     assert not Path(seen[0]["src"]).exists()  # The export is removed.
+    assert dbt_model(record, was) == {DEFAULT_DBT_MODEL}
 
     assert (was["commit"], was["patch"], was["setup"]["code"]) == (commit, None,
                                                                    {"commit": commit, "patch_sha256": None})
@@ -218,7 +242,9 @@ def test_a_commit_with_a_patch_that_adds_a_file(made, tmp_path, monkeypatch, cap
     repo, plain = made["repo"], made["plain"]
     monkeypatch.setattr(code_version, "REPO", repo)
     write_setup(tmp_path, f"code:\n  commit: {plain}\n  patch: stored.patch\n")
-    (tmp_path / "setups/stored.patch").write_text(made["patch"])
+    # Also a version from before the dbt engineer had a model of its own.
+    stored = made["patch"] + without_dbt_model(repo, plain)
+    (tmp_path / "setups/stored.patch").write_text(stored)
     before = state_of(repo)
 
     code = command(tmp_path, "run", NAME, "--paid")
@@ -226,7 +252,9 @@ def test_a_commit_with_a_patch_that_adds_a_file(made, tmp_path, monkeypatch, cap
     assert code == 0, (record.get("error"), capfd.readouterr())
     assert state_of(repo) == before
     assert calls(tmp_path)[0]["src"].endswith("src/added.py")
-    assert (folder / "code.patch").read_text() == made["patch"]
+    assert (folder / "code.patch").read_text() == stored
+    assert dbt_model(record, was) == {DEFAULT_MODEL}
+    assert "dbt_model_id" not in record["release_settings"]
     assert (was["commit"], was["patch"]) == (plain, "code.patch")
     sha = was["setup"]["code"]["patch_sha256"]
     assert sha and sha[:16] in record["code_version"]["lines"]["code"]
