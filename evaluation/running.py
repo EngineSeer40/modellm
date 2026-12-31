@@ -108,9 +108,10 @@ def private_tracing() -> None:
 
 def run_case(name: str, *, paid: bool, max_cost: float, runs: Path, scores: Path, spending: Path,
              simulated: bool = False, experiment: str | None = None, dataset: str = DATASET, setup_name: str | None = None,
-             setups: Path = SETUPS, cases: Path = CASES, series: dict | None = None, entered=None) -> int:
-    """An experiment gives `series`, what the run is within it, and `entered`, which is called with the run ID
-    before the first model call can happen. The running total is then the experiment's to say."""
+             setups: Path = SETUPS, cases: Path = CASES, series: dict | None = None, entered=None, also=()) -> int:
+    """An experiment gives `series`, what the run is within it, `entered`, which is called with the run ID
+    before the first model call can happen, and `also`, the evaluators it was sealed with, as (point, name). The
+    running total is then the experiment's to say."""
     check_options(max_cost, experiment)
     case = load_case(name, cases)
     runs = Path(runs).resolve()
@@ -128,11 +129,11 @@ def run_case(name: str, *, paid: bool, max_cost: float, runs: Path, scores: Path
             version.check(settings, used, case={"name": case.name, "facts": case.facts})
         return _run_case(case, settings, runs, scores, experiment, dataset, setup_name, setup, used, version,
                          paid=paid, simulated=simulated, max_cost=max_cost, spending=spending, series=series,
-                         entered=entered)
+                         entered=entered, also=also)
 
 
 def _run_case(case, settings, runs, scores, experiment, dataset, setup_name, setup, used, version, *, paid,
-              simulated, max_cost, spending, series, entered) -> int:
+              simulated, max_cost, spending, series, entered, also) -> int:
     name = case.name
     _describe(case, settings, runs, experiment, setup, used)
     free = is_simulated(used["content"])
@@ -174,7 +175,7 @@ def _run_case(case, settings, runs, scores, experiment, dataset, setup_name, set
             workspace.run_dir, was, experiment_metadata(was), dataset, begin)
     finally:
         flush_telemetry()
-    return report(workspace.run_dir, scores, state, runner_problem)
+    return report(workspace.run_dir, scores, state, runner_problem, also)
 
 
 def experiment_run(folder: Path, was: dict, metadata: dict, dataset: str, start) -> tuple[dict, str | None]:
@@ -189,7 +190,7 @@ def experiment_run(folder: Path, was: dict, metadata: dict, dataset: str, start)
                              metadata=metadata, without=without)
 
 
-def report(folder: Path, scores: Path, state: dict, runner_problem: str | None) -> int:
+def report(folder: Path, scores: Path, state: dict, runner_problem: str | None, also=()) -> int:
     """After the run: save its page, score it, show it and bring Langfuse up to date. Returns the exit code."""
     problems = []
     if runner_problem:
@@ -197,11 +198,13 @@ def report(folder: Path, scores: Path, state: dict, runner_problem: str | None) 
                         f"{runner_problem}")
     if page_problem := _save_page(folder):
         problems.append(page_problem)
-    checked = set()
+    checked, broken = set(), []
     try:
-        score(folder, scores, checked=checked)
+        score(folder, scores, checked=checked, broken=broken, also=also)
     except Exception as error:
         problems.append(f"Scoring failed, so this run may have no scores: {type(error).__name__}: {error}")
+    problems += [f"Not loaded, so not scored: {name} at {point}: {' '.join(why.split())}"
+                 for point, name, why in broken]
     print()
     print(show(folder, scores), end="")
     for problem in problems:

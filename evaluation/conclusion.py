@@ -122,8 +122,20 @@ def _lacks(plan: Plan, setup: str, ended: dict, runs: Path) -> list[str]:
 
 
 def _luck(plan: Plan, setup: str, methods: list) -> str:
-    """What to say unless good results on every target case went up beyond luck; then nothing."""
-    good = next((one for one in compare._measures(plan, methods) if one.label == compare.GOOD_RESULT), None)
+    """A line for each scorer unless its good results on every target case went up beyond luck; then none for it."""
+    measures = [one for one in compare._measures(plan, methods) if one.good]
+    found = {one.scorer: one for one in measures}
+    for method in methods:  # Those with nothing to compare.
+        if compare._compared(plan, method) and (method.lost or method.hidden and compare._says(method)):
+            found[method.label] = None
+    if not found:
+        return "Luck wasn't ruled out: good results can't be compared on the target cases."
+    said = (_luck_of(plan, setup, scorer, good) for scorer, good in found.items())
+    return "\n".join(line for line in said if line)
+
+
+def _luck_of(plan: Plan, setup: str, scorer: str, good) -> str:
+    """What to say of one scorer's good results; nothing when they went up beyond luck on every target case."""
     found = []
     targets = compare._cases(plan).get("target", [])
     for case in targets if good else []:
@@ -131,16 +143,16 @@ def _luck(plan: Plan, setup: str, methods: list) -> str:
         if ours is not None and theirs is not None:
             found.append(ours - theirs)
     if not found:
-        return "Luck wasn't ruled out: good results can't be compared on the target cases."
+        return f"{scorer}: luck wasn't ruled out, as good results can't be compared on the target cases."
     result = compare.paired(found)
     number = str(len(found)) if len(found) == len(targets) else f"{len(found)} of {len(targets)} target cases"
     if not result.ruled_out:
-        return f"Luck wasn't ruled out for good results on the target cases ({number} compared)."
+        return f"{scorer}: luck wasn't ruled out for good results on the target cases ({number} compared)."
     if result.mean < 0:
-        return (f"Good results on the target cases went DOWN, beyond luck ({number} compared): they show no "
+        return (f"{scorer}: good results on the target cases went DOWN, beyond luck ({number} compared): they show no "
                 "improvement.")
     if len(found) < len(targets):
-        return f"Luck was ruled out for good results on {number} only: the others couldn't be compared."
+        return f"{scorer}: luck was ruled out for good results on {number} only: the others couldn't be compared."
     return ""
 
 
@@ -163,7 +175,7 @@ def _said(setup: str, conclusions: list[dict]) -> list[str]:
         lines += [f"    {label}:", *(f"      {one}" for one in found)] if found else []
     lines += (["    A published claim would still lack:", *(f"      {one}" for one in now["lacks"])] if now["lacks"]
               else ["    For a published claim: none of whole chain, committed code and unseen cases is lacking."])
-    lines += [f"    {now['luck']}"] if now["luck"] else []
+    lines += [f"    {one}" for one in now["luck"].splitlines()]
     lines += [f"    Earlier: {_verdict(one)}: {one['reason']}" for one in reversed(earlier)]
     return lines
 

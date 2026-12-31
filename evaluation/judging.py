@@ -10,7 +10,7 @@ from pathlib import Path
 
 from src.points import POINTS
 
-from .scoring import (ERROR, answer_key, check_name, data_type_of, keep_first_times, load_method, load_record, make_id,
+from .scoring import (ERROR, answer_key, check_name, check_reads, data_type_of, keep_first_times, load_method, load_record, make_id,
                       make_score, method_metadata, open_run, reached, read_scores, run_mark, scores_path,
                       without_check, write_json)
 
@@ -33,6 +33,11 @@ def load_judge(name: str):
     if judge.POINT not in POINTS:
         raise ValueError(f"Judge '{name}': unknown point '{judge.POINT}'; expected one of {', '.join(POINTS)}")
     load_method(name, judge)
+    reads = getattr(judge, "READS", {})
+    if not (isinstance(reads, dict) and all(isinstance(kind, str) for kind in reads)):
+        raise ValueError(f"'{name}': a judge's READS is by kind, such as {{'score': 'share'}}, not {reads!r}")
+    for kind, how in reads.items():
+        check_reads(f"{name}.{kind}", how)
     return judge
 
 

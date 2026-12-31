@@ -59,7 +59,7 @@ GATE_AGENTS = {"plan_check": "modeller", "dbt_model_list": "dbt_engineer", "dbt_
 def run_part(source: str, *, start: str, stop: str = PAGE, paid: bool, max_cost: float = MAX_COST_USD, runs: Path,
              scores: Path, spending: Path, allow=(), experiment: str | None = None, dataset: str = DATASET,
              setup_name: str | None = None, setups: Path = SETUPS, edit: Path | None = None,
-             series: dict | None = None, entered=None, simulated: bool = False) -> int:
+             series: dict | None = None, entered=None, simulated: bool = False, also=()) -> int:
     """`series` and `entered` are an experiment's, as `run_case` takes them."""
     check_options(max_cost, experiment)
     if start not in STARTS or stop not in POINTS or POINTS.index(stop) <= POINTS.index(start):
@@ -79,11 +79,11 @@ def run_part(source: str, *, start: str, stop: str = PAGE, paid: bool, max_cost:
         return _run_part(source, settings, setup, used, version, start=start, stop=stop, paid=paid,
                          max_cost=max_cost, runs=runs, scores=scores, allow=allow, experiment=experiment,
                          dataset=dataset, setup_name=setup_name, edit=edit, spending=spending,
-                         series=series, entered=entered, simulated=simulated)
+                         series=series, entered=entered, simulated=simulated, also=also)
 
 
 def _run_part(source, settings, setup, used, version, *, start, stop, paid, max_cost, runs, scores, allow,
-              experiment, dataset, setup_name, edit, spending, series, entered, simulated) -> int:
+              experiment, dataset, setup_name, edit, spending, series, entered, simulated, also) -> int:
     folder = find_run(source).resolve()
     edited = None if edit is None else load_edit(edit)
     given = _read_source(folder, start, used, settings, allow, edited)
@@ -162,7 +162,7 @@ def _run_part(source, settings, setup, used, version, *, start, stop, paid, max_
                 workspace.run_dir, was, {key: value[:MAX_VALUE] for key, value in metadata.items()}, dataset, begin)
     finally:
         flush_telemetry()
-    code = report(workspace.run_dir, scores, state, problem)
+    code = report(workspace.run_dir, scores, state, problem, also)
     return 1 if state["part_run"]["marked"] else code
 
 

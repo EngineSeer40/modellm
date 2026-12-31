@@ -50,6 +50,7 @@ def test_a_complete_run_shows_the_six_points_its_score_and_its_cost(tmp_path, ca
     results = text[positions[3]:positions[4]]
     assert "FAIL  result_00: Calls by team" in results and "One key repeats" in results
     assert "row_key v2" in results and "1 older version of row_key stored" in results
+    assert "Not scored yet by accuracy." in results and "by row_key" not in results  # Each check by itself.
     assert "An older answer" not in text and "failed attempt" not in text
     assert "only rows where site is North" in text
     assert "Analyst" in text and "USD 0.25" in text

@@ -3,12 +3,14 @@ the attached evaluators. No model is called."""
 
 import json
 import random
+import re
 import shutil
+import sys
 from dataclasses import replace
 
 import pytest
 
-from evaluation import compare, series_scores
+from evaluation import compare, conclusion
 from evaluation.__main__ import main
 from evaluation.compare import paired, permutation_p, t_critical
 from evaluation.experiment import Plan, PlannedRun
@@ -17,7 +19,7 @@ from evaluation.scoring import load_evaluators, score
 from evaluation.series import FAILED, FINISHED, LOST
 
 from .test_experiment import PLAN, offline, place, repo, seal_it, write  # noqa: F401  (fixtures)
-from .test_judging import judge  # noqa: F401  (fixture)
+from .test_judging import PLAIN, judge  # noqa: F401  (fixture)
 from .test_series_scores import made  # noqa: F401  (fixture)
 
 NAMED = ("requested_chart",)
@@ -171,7 +173,8 @@ def test_a_planted_improvement_on_enough_cases(tmp_path):
     assert ("no margin, as every case moved by the same amount, so the formula gives a margin of zero, and the "
             "permutation test alone decides; permutation test 0.78%. LUCK RULED OUT.") in said
     assert "2 comparison(s) were made at once" in text
-    assert "c1\n      better: good results 0% -> 100%; requested_chart at charts 0% -> 100%" in cases_by_case(text)
+    assert ("    requested_chart at charts:\n      c1\n        better: requested_chart at charts, good results 0% -> "
+            "100%; requested_chart at charts 0% -> 100%") in cases_by_case(text)
     assert "Our own choices: Student's t" in text and "arXiv:2411.00640v1, adapted" in text
     assert text.index("Question:") < text.index("missing or not to be trusted") < text.index("Overall:") \
         < text.index("Case by case") < text.index("\nSetup: old (baseline)") < text.index("\nSetup: new")
@@ -181,7 +184,7 @@ def test_two_identical_setups(tmp_path):
     text = Experiment(tmp_path, both(*[(["pf", "pp"], ["pf", "pp"])] * 6)).text()
 
     assert "LUCK RULED OUT" not in text and "difference +0 points" in text and "±" not in text
-    assert "unchanged: good results 50%; requested_chart at charts 75%" in text
+    assert "unchanged: requested_chart at charts, good results 50%; requested_chart at charts 75%" in text
     assert "better:" not in text and "worse:" not in text and "  Nothing." in text
 
 
@@ -204,8 +207,9 @@ def test_a_guard_case_that_got_worse_comes_first_and_apart(tmp_path):
 
     said = cases_by_case(text)
     guard = part(said, "Guard cases:")
-    assert "Target cases:\n    c1\n      better:" in said
-    assert guard.index("c3\n      worse: good results 100% -> 0%") < guard.index("c2\n      unchanged:")
+    assert "Target cases:\n    requested_chart at charts:\n      c1\n        better:" in said
+    assert guard.index("c3\n        worse: requested_chart at charts, good results 100% -> 0%") < guard.index(
+        "c2\n        unchanged:")
     assert "Target cases:" in overall(text) and "Guard cases:" in overall(text)
     assert "With fewer than 6 cases no result could rule it out." in overall(text)
 
@@ -217,7 +221,7 @@ def test_a_setup_that_fails_on_the_hard_cases_does_not_look_better(tmp_path):
     said = overall(text)
     assert "requested_chart at charts: 75% -> 50%, difference -25 points on 6 cases" in said
     assert "good results: 50% -> 50%" in said
-    assert "c4\n      worse: requested_chart at charts 50% -> 0%" in text
+    assert "c4\n        worse: requested_chart at charts 50% -> 0%" in text
     assert "Failed by FactFlow, so zero in every share: c4, new, repeat 1" in text
     table = part(text, "\nSetup: new", "How this was compared")
     assert "Good results: 3 of 6 runs" in table and "Cost for each good result, failed runs paid for: USD 0.2000" \
@@ -251,8 +255,8 @@ def test_what_is_missing_or_untrusted_is_said_and_never_counted(tmp_path, monkey
         assert line in said, line
     cases = cases_by_case(text)
     for case in ("c1", "c2", "c3", "c5", "c6"):
-        assert f"{case}\n      can't tell: good results" in cases, case
-    assert "c4\n      can't tell: good results (no usable score for old); requested_chart" in cases  # None asked.
+        assert f"{case}\n        can't tell: requested_chart at charts, good results" in cases, case
+    assert "c4\n        can't tell: requested_chart at charts, good results (no usable score for old); requested_chart" in cases  # None asked.
     assert "good results: no case has a usable score on both sides" in overall(text)
     assert "requested_chart at charts: no case has a usable score on both sides" in overall(text)
     assert "Left out, with no usable score on one side: c1, c2, c3, c4, c5, c6" in overall(text)
@@ -268,7 +272,7 @@ def test_cant_tell_and_doesnt_apply_are_left_out_and_counted(tmp_path, monkeypat
     table = part(text, "\nSetup: new", "How this was compared")
     assert "requested_chart at charts: made 1, kept 1 (100%); can't tell 0, doesn't apply 3" in table
     second = part(cases_by_case(text), "    c2\n", "comparison(s)")
-    assert "can't tell: good results (no usable score for new)" in second  # No chart was asked for.
+    assert "requested_chart at charts, good results (no usable score for new)" in second  # No chart was asked for.
     assert "requested_chart at charts (no usable score for new)" in second
 
 
@@ -316,6 +320,27 @@ def test_the_table_of_a_setup(tmp_path):
     assert "Different days: the runs of c1 were made on 2026-03-01, 2026-03-04" in text
 
 
+def test_a_reads_that_cannot_be_used_is_not_loaded_and_the_other_scorers_keep_theirs(tmp_path, monkeypatch, judge):
+    judge(PLAIN)
+    monkeypatch.setattr(load_judge("stand_in"), "READS", "share", raising=False)  # A judge's is by kind.
+    with pytest.raises(ValueError, match="a judge's READS is by kind"):
+        load_judge("stand_in")
+    experiment = Experiment(tmp_path, both((["pp"], ["ff"])))
+    experiment.plan = replace(experiment.plan, methods=(("requested_chart", "evaluator", "charts"),
+                                                        ("essential_visible", "evaluator", "charts"),
+                                                        ("stand_in", "judge", "results")))
+    own = r"(?m)^  essential_visible at charts:\n(?:    .*\n)+"  # Its block in each setup's table.
+    before = re.findall(own, experiment.text())
+    monkeypatch.setattr(sys.modules["evaluation.evaluators.requested_chart"], "READS", {"pass": "fine"})
+
+    text = experiment.text()
+
+    for name in ("requested_chart at charts", "stand_in at results"):
+        assert f"Not loaded, so not compared: {name}: can't be loaded: ValueError" in text
+    assert "not {'pass': 'fine'}" in text
+    assert len(before) == 2 and re.findall(own, text) == before
+
+
 @pytest.mark.when("a scoring method is added (E4)")
 def test_a_method_that_says_nothing_of_good_is_shown_and_not_compared(tmp_path, monkeypatch):
     attached = {name: module for _, name, module in load_evaluators()}
@@ -352,7 +377,9 @@ def test_a_judges_scores_are_shown_only_when_all_verdicts_are_in(made, monkeypat
 
     text = compare.compare(plan, experiment.runs, experiment.scores)
     assert "Judge stand_in: none of its scores are shown until all verdicts are in" in text
-    assert "stand_in.right" not in text and "Good results: can't be told" in text
+    assert "stand_in.right" not in text
+    assert "  stand_in at results:\n    Good results: can't be told until all verdicts are in" in text
+    assert "  row_key at results:\n    Good results:" in text  # The other scorer keeps its own.
 
     experiment.brief()
     assert experiment.verdict(experiment.verdicts()) == 0
@@ -387,11 +414,66 @@ def test_the_page_against_the_handoffs(tmp_path, monkeypatch):
 
     table = part(experiment.text(), "\nSetup: new", "How this was compared")
 
-    for line in ("good page, handoffs sound: 1", "good page, a handoff broken: 1", "bad page, handoffs sound: 1",
-                 "bad page, a handoff broken: 2", "can't be told apart: 1"):
+    assert "    requested_chart at page, against essential_visible at charts:\n" in table
+    for line in ("good page, handoff sound: 1", "good page, handoff broken: 1", "bad page, handoff sound: 1",
+                 "bad page, handoff broken: 2", "can't be told apart: 1"):
         assert line in table, line
     monkeypatch.setattr(compare, "_methods", real)
     assert "page against the handoffs" not in experiment.text()  # No method at the page.
+
+
+# Each scorer by itself.
+
+def test_two_scorers_that_disagree_keep_their_own_results(tmp_path, monkeypatch):
+    attached = {name: module for _, name, module in load_evaluators()}
+
+    def opposite(run):  # Bad where the chart is drawn as asked.
+        yield "r", "fail" if run.record["plot_attempts"][0]["plot"]["function"] == "line" else "pass", ""
+
+    monkeypatch.setattr(attached["essential_visible"], "evaluate", opposite)
+    experiment = Experiment(tmp_path, both(*[(["f"], ["p"])] * 6), evaluators=("requested_chart", "essential_visible"))
+
+    text = experiment.text()
+
+    said = overall(text)
+    assert "requested_chart at charts, good results: 0% -> 100%" in said
+    assert "essential_visible at charts, good results: 100% -> 0%" in said
+    assert "    good results:" not in text  # Nothing sums them up.
+    # Nor case by case: a scorer's lines hold its own answers only.
+    assert ("    requested_chart at charts:\n      c1\n        better: requested_chart at charts, good results 0% -> "
+            "100%; requested_chart at charts 0% -> 100%\n") in cases_by_case(text)
+    assert ("    essential_visible at charts:\n      c1\n        worse: essential_visible at charts, good results "
+            "100% -> 0%; essential_visible at charts 100% -> 0%\n") in cases_by_case(text)
+    table = part(text, "\nSetup: new", "How this was compared")
+    assert "  requested_chart at charts:\n    Good results: 6 of 6 runs" in table and "USD 0.1000" in table
+    assert ("  essential_visible at charts:\n    Good results: 0 of 6 runs\n    Steadiness: 0 of 6 cases good on "
+            "every repeat (up to 1)\n    Cost for each good result: there is no good result to divide by") in table
+    luck = conclusion._luck(experiment.plan, "new", compare._methods(experiment.plan, experiment.runs,
+                                                                     experiment.scores))
+    assert luck == ("essential_visible at charts: good results on the target cases went DOWN, beyond luck "
+                    "(6 compared): they show no improvement.")  # Nothing is said of the one that went up.
+
+
+def test_one_scorers_error_leaves_the_others_result(tmp_path, monkeypatch):
+    attached = {name: module for _, name, module in load_evaluators()}
+
+    def fragile(run):
+        if len(run.record["analysis"]["analyses"]) > 2:
+            raise KeyError("gone")
+        yield "r", "pass", ""
+
+    monkeypatch.setattr(attached["essential_visible"], "evaluate", fragile)
+    experiment = Experiment(tmp_path, both((["pp"], ["pp", "ppp"])),
+                            evaluators=("requested_chart", "essential_visible"))
+
+    text = experiment.text()
+
+    table = part(text, "\nSetup: new", "How this was compared")
+    assert "  requested_chart at charts:\n    Good results: 2 of 2 runs\n" in table
+    assert ("  essential_visible at charts:\n    Good results: 1 of 1 runs; 1 can't be told, or are [edited], and "
+            "are not counted") in table
+    assert "Error: essential_visible at charts: c1, new, repeat 2" in text
+    assert "Error: requested_chart" not in text
 
 
 # Reading after a change.
@@ -466,14 +548,17 @@ def test_a_run_with_no_chart_is_not_a_good_result(tmp_path, monkeypatch):
                             evaluators=("essential_visible", "requested_chart"))
     change(experiment, "run_1", charts=[])  # As a run whose charts were all skipped.
     real = compare._methods
-    monkeypatch.setattr(compare, "_methods", lambda *args: [
-        replace(one, point="page") if one.name == "requested_chart" else one for one in real(*args)])
+    # One stands at the page, the other before the charts are drawn.
+    stand = {"requested_chart": "page", "essential_visible": "results"}
+    monkeypatch.setattr(compare, "_methods", lambda *args: [replace(one, point=stand[one.name]) for one in real(*args)])
 
     text = experiment.text()
 
-    assert "No chart drawn, so not a good result: c1, new, repeat 1" in text
+    assert "No chart drawn, so not a good result for a scorer at charts or page: c1, new, repeat 1" in text
     table = part(text, "\nSetup: new", "How this was compared")[1:].split("\nSetup: ")[0]
-    assert "Good results: 0 of 1 runs" in table and "bad page, handoffs sound: 1" in table
+    assert "  requested_chart at page:\n    Good results: 0 of 1 runs" in table
+    assert "  essential_visible at results:\n    Good results: 1 of 1 runs" in table  # Before: not affected.
+    assert "bad page, handoff sound: 1" in table
     assert text.count("No chart drawn") == 1
 
 
@@ -488,7 +573,7 @@ def test_a_run_stopped_by_a_check_counts_as_failed_after_the_stop(tmp_path, side
     text = experiment.text()
 
     said = part(text, "missing or not to be trusted", "== new")
-    assert f"Stopped by a check, so not a good result" in said
+    assert "Stopped by a check, so for each scorer after the stop not a good result" in said
     assert f"c1, {side}, repeat 1 (run_{at}): row_guard at results: Too few rows" in said
     assert "Failed by FactFlow" not in said and "Unscored" not in said and "No chart drawn" not in said
     found = overall(text)
@@ -501,27 +586,26 @@ def test_a_run_stopped_by_a_check_counts_as_failed_after_the_stop(tmp_path, side
 
 
 @pytest.mark.when("scoring methods are removed or renamed (E4)")
-@pytest.mark.parametrize("gone", ["detached", "unloadable", "judge"])
+@pytest.mark.parametrize("gone", ["deleted", "unloadable", "judge"])
 def test_a_method_that_is_gone_is_said_and_never_dropped(tmp_path, monkeypatch, gone):
     experiment = Experiment(tmp_path, both((["pp"], ["pp"])))
     kept = [["requested_chart", "evaluator", "charts"]]
     if gone == "judge":
         kept.append(["no_such_judge", "judge", "page"])
     experiment.plan = replace(experiment.plan, methods=tuple(kept))
-    attached = load_evaluators()
-    if gone == "detached":
-        monkeypatch.setattr(series_scores, "load_evaluators",
-                            lambda: [one for one in attached if one[1] != "requested_chart"])
+    if gone == "deleted":
+        monkeypatch.setitem(sys.modules, "evaluation.evaluators.requested_chart", None)
     elif gone == "unloadable":
-        def broken():
-            raise ValueError("unknown evaluator 'requested_chart'")
-
-        monkeypatch.setattr(series_scores, "load_evaluators", broken)
+        monkeypatch.delattr(sys.modules["evaluation.evaluators.requested_chart"], "METHOD")
 
     text = experiment.text()
 
     said = part(text, "missing or not to be trusted", "== new")
     name = "no_such_judge at page" if gone == "judge" else "requested_chart at charts"
-    assert f"Not loaded, so not compared: {name}: no longer attached, or can't be loaded" in said
-    assert "No finished run can be called good without it" in said
-    assert "Good results: 0 of 1" not in text and "Good results: 1 of 1" not in text
+    assert f"Not loaded, so not compared: {name}: can't be loaded" in said
+    assert "It has no results here, and the other scorers keep theirs" in said
+    table = part(text, "\nSetup: new", "How this was compared")
+    if gone == "judge":  # The loaded scorer keeps its own.
+        assert "  requested_chart at charts:\n    Good results: 1 of 1" in table and "  no_such_judge" not in table
+    else:
+        assert "Good results: 0 of 1" not in text and "Good results: 1 of 1" not in text

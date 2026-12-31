@@ -1,6 +1,6 @@
 """Commands: python -m evaluation run <case> [--setup <name>] [--paid | --simulated], part <run> --from <point> [--to <point>]
 [--setup <name>] [--edit <file>] [--allow <name>] [--paid | --simulated], experiment <name> [--paid], score <run folder>,
-score-experiment <name>, compare-experiment <name>,
+score-experiment <name>, compare-experiment <name> [--also <scorer>],
 conclude-experiment <name> <setup> adopt|reject|not-proven --reason "<text>", list-experiments, open <run folder or ID>, brief <judge> <run>, brief-experiment <judge> <name>,
 verdict <judge> <run> <file> --model <name>, and verdict-experiment <judge> <name> <folder> --model <name>."""
 
@@ -32,8 +32,8 @@ SIMULATED_HELP = "in place of --paid: Claude Code answers, on your Claude plan a
 
 
 def _score(args, scores: Path) -> int:
-    checked = set()
-    new, unreached, path = score(args.folder, scores, checked=checked)
+    checked, broken = set(), []
+    new, unreached, path = score(args.folder, scores, checked=checked, broken=broken)
     for s in new:
         about = s["metadata"]
         item = f"  {about['item']}" if about["item"] else ""
@@ -44,10 +44,12 @@ def _score(args, scores: Path) -> int:
         why = ("inherited from an earlier run" if inherited(record, point)
                else "never reached by this run")
         print(f"{point}: {why}, so nothing is scored there")
+    for point, name, why in broken:
+        print(f"{point}  {name}: not loaded, so not scored: {' '.join(why.split())}")
     _send(args.folder, scores, checked)
     if path:
         print(f"Scores: {path}")
-    return 1 if any(s["value"] == ERROR for s in new) else 0
+    return 1 if broken or any(s["value"] == ERROR for s in new) else 0
 
 
 def _send(folder: Path, scores: Path, checked: set) -> None:
@@ -131,7 +133,7 @@ def _compare_experiment(args, scores: Path) -> int:
     changed: list = []
     plan = sealed(args.name, args.experiments, series=args.series, cases=args.cases, runs=args.runs,
                   changed=changed)
-    print(compare(plan, args.runs, scores, changed))
+    print(compare(plan, args.runs, scores, changed, args.also))
     print("\n" + conclusions_text(plan))
     return 0
 
@@ -225,6 +227,8 @@ def main(argv: list[str] | None = None, scores: Path = SCORES, runs: Path = RUNS
     command.set_defaults(handler=_score_experiment, **of_experiment)
     command = commands.add_parser("compare-experiment", help="compare an experiment's setups, case by case")
     command.add_argument("name", help="the experiment's name")
+    command.add_argument("--also", action="append", default=[], metavar="SCORER",
+                         help="also show this scorer, added after the start; may be given more than once")
     command.set_defaults(handler=_compare_experiment, **of_experiment)
     command = commands.add_parser("conclude-experiment", help="record your conclusion about one setup")
     command.add_argument("name", help="the experiment's name")

@@ -1,6 +1,6 @@
 """Was the chart the request named drawn, or did the Analyst say why not?"""
 
-from .essential_visible import planned_charts
+from ..planned_charts import planned_charts
 
 VERSION = 1
 QUESTION = "Is the requested chart drawn, or its absence explained?"

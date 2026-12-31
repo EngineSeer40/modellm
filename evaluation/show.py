@@ -12,7 +12,7 @@ from src.points import CHARTS, INTAKE, MODELS, PAGE, PLAN, POINTS, RESULTS
 from src.ui.progress import duration_label
 from src.ui.story import agent_groups, model_label
 
-from .scoring import (CODE, ERROR, EVALUATION, PERSON, SCORES, inherited, is_simulated, load_evaluators, load_record,
+from .scoring import (CODE, ERROR, EVALUATION, PERSON, SCORES, check_name, inherited, is_simulated, load_evaluators, load_record,
                       reached, read_case, read_checks, read_scores, scores_path)
 from .setup_file import changed_things
 
@@ -58,7 +58,8 @@ def show(folder: Path, scores: Path = SCORES) -> str:
     run_id = record["run_id"]
     found = read_scores(run_id, scores)
     attached: dict[str, list] = {}
-    for point, name, module in load_evaluators():
+    broken: list = []
+    for point, name, module in load_evaluators(broken=broken):
         attached.setdefault(point, []).append((name, point, module.VERSION))
     how_to_score = f"uv run --frozen python -m evaluation score {shlex.quote(str(folder))}"
 
@@ -95,11 +96,14 @@ def show(folder: Path, scores: Path = SCORES) -> str:
             lines += _safely(lambda: said(record))
         if record.get("status") == "failed" and point == stopped:
             lines += _safely(lambda: _wrap(f"The run stopped here with this error: {record.get('error')}", "  "))
+        for at, name, why in broken:
+            if at == point:
+                lines += _wrap(f"Not loaded: {name}: {' '.join(why.split())}", "  ", "    ")
         own = [score for score in found if (score.get("metadata") or {}).get("point") == point]
         if own:
             lines += _safely(lambda: _scores(own))
-        if point in attached and reached(record, point) and not any(score["source"] == CODE for score in own):
-            lines += _safely(lambda: _unscored(attached[point], read_checks(run_id, scores), how_to_score))
+        if point in attached and reached(record, point):
+            lines += _safely(lambda: _unscored(attached[point], own, read_checks(run_id, scores), how_to_score))
 
     elsewhere = [score for score in found if (score.get("metadata") or {}).get("point") not in POINTS]
     if elsewhere:
@@ -112,19 +116,26 @@ def show(folder: Path, scores: Path = SCORES) -> str:
     lines += _safely(lambda: _files(record, folder))
     if found:
         lines.append(f"  Scores: {scores_path(run_id, scores).resolve()}")
-    elif any(reached(record, point) for point in attached):
+    elif any(reached(record, point) for point in [*attached, *(point for point, _, _ in broken)]):
         lines += ["  Scores: not scored yet. To score this run:", f"    {how_to_score}"]
     else:
         lines.append("  Scores: none. No check applies to any point this run reached.")
     return "\n".join(lines) + "\n"
 
 
-def _unscored(attached: list, checked: set, how_to_score: str) -> list[str]:
-    """Why a point has no score from a check: its checks haven't run, or ran and gave no answer."""
-    if checked.issuperset(attached):
-        names = ", ".join(name for name, _, _ in attached)
-        return _wrap(f"Scored: no answer from {names}, so there is no score here.", "  ", "  ")
-    return ["  Not scored yet. To score this run:", f"    {how_to_score}"]
+def _unscored(attached: list, own: list[dict], checked: set, how_to_score: str) -> list[str]:
+    """Why a check has no score at its point, for each by itself: it hasn't run, or ran and gave no answer."""
+    answered = {check_name(score) for score in own if score["source"] == CODE}
+    lines, waiting = [], False
+    for one in attached:
+        if one[0] in answered:
+            continue
+        if one in checked:
+            lines += _wrap(f"Scored: no answer from {one[0]}, so there is no score from it here.", "  ", "  ")
+        else:
+            lines.append(f"  Not scored yet by {one[0]}.")
+            waiting = True
+    return [*lines, "  To score this run:", f"    {how_to_score}"] if waiting else lines
 
 
 def _simulated(record: dict) -> list[str]:

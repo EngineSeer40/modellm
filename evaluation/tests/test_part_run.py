@@ -90,9 +90,11 @@ def hashes(folder):
 def part(tmp_path, folder, start, *more, paid=True, setups=None):
     runs = tmp_path / "runs"
     args = ["part", str(folder), "--from", start, *more, *(["--paid"] if paid else [])]
+    before = set(runs.glob("2*/result.json"))
     code = main(args, tmp_path / "scores", runs, **({"setups": setups} if setups else {}))
-    records = sorted(runs.glob("2*/result.json"), key=lambda path: path.stat().st_mtime_ns)
-    return code, records[-1].parent if records else None
+    made = set(runs.glob("2*/result.json")) - before
+    assert len(made) <= 1
+    return code, made.pop().parent if made else None
 
 
 def read(folder):
@@ -286,7 +288,7 @@ def test_another_setup_before_the_start_is_refused_and_after_it_is_the_point(
     assert seen["modeller.prompt"].startswith("sha256 ") and "allowed" not in seen
 
     # A later start from that run is held to the setup that made the plan, not to the run's own of the others.
-    assert part(tmp_path, new, "plan") == (1, new)
+    assert part(tmp_path, new, "plan") == (1, None)
     code, allowed = part(tmp_path, new, "plan", "--to", "models", "--allow", "other-setup")
     assert code == 0 and seen["allowed"] == "other-setup"
 

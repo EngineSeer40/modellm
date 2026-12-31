@@ -2,15 +2,18 @@
 journal and records written by hand. No model is called."""
 
 import json
+import shutil
+import sys
 from types import SimpleNamespace
 
 import pytest
 import yaml
 
-from evaluation import compare, conclusion
+from evaluation import compare, conclusion, running, scoring
 from evaluation.__main__ import main
 from evaluation.conclusion import read_conclusions
-from evaluation.experiment import PlannedRun
+from evaluation.experiment import PlannedRun, kept_evaluators, open_series
+from evaluation.scoring import read_checks
 from evaluation.series import FAILED, FINISHED, LOST
 
 from .test_compare import NAMED, record
@@ -53,6 +56,79 @@ def sealed_and_run(place, capsys, **given):
     ran(place, plan, **given)
     assert call(place, capsys, "score-experiment", "guide")[0] == 0
     return plan
+
+
+def test_a_sealed_experiment_keeps_its_scorers(place, repo, capsys, monkeypatch):
+    plan = sealed_and_run(place, capsys)
+    later = place / "evaluators.yaml"
+    later.write_text("charts: [essential_visible]\n")
+    monkeypatch.setattr(scoring, "CONFIG", later)  # requested_chart is detached.
+    shutil.rmtree(place / "scores")
+
+    def reopen():
+        return open_series("guide", place / "experiments", series=place / "series", cases=place / "cases",
+                           runs=place / "runs")
+
+    assert reopen().methods == plan.methods  # It may still go on.
+    assert call(place, capsys, "score-experiment", "guide")[0] == 0
+    out = call(place, capsys, "compare-experiment", "guide")[1]
+    assert "requested_chart at charts: 100% -> 100%" in out and "Not loaded" not in out
+    assert "essential_visible" not in out
+    # A run as it is made is scored by them too.
+    shutil.rmtree(place / "scores")
+    running.report(place / "runs" / "guide_0", place / "scores", {"status": "complete"}, None,
+                   also=kept_evaluators(plan.methods))
+    assert {"requested_chart"} <= {name for name, _, _ in read_checks("guide_0", place / "scores")}
+
+    monkeypatch.setitem(sys.modules, "evaluation.evaluators.requested_chart", None)
+    with pytest.raises(ValueError, match="'requested_chart' can't be loaded"):
+        reopen()
+    code, out, _ = call(place, capsys, "score-experiment", "guide")
+    assert code == 1 and "requested_chart: not loaded, so not scored" in out
+    assert "requested_chart at charts: can't be loaded" in call(place, capsys, "compare-experiment", "guide")[1]
+
+
+def test_an_experiment_sealed_with_no_scorer_keeps_none(place, repo, capsys, monkeypatch):
+    attached = scoring.CONFIG
+    (place / "evaluators.yaml").write_text("charts: []\n")
+    monkeypatch.setattr(scoring, "CONFIG", place / "evaluators.yaml")
+    write(place, evaluators="-")
+    plan = seal_it(place)
+    monkeypatch.setattr(scoring, "CONFIG", attached)  # Scorers are attached later.
+    ran(place, plan)
+    assert plan.methods == () and call(place, capsys, "score-experiment", "guide")[0] == 0
+
+    code, out, _ = call(place, capsys, "compare-experiment", "guide")
+
+    assert code == 0 and "sealed with no scorer, so there is nothing to compare" in out
+    assert "requested_chart" not in out
+    out = call(place, capsys, "compare-experiment", "guide", "--also", "requested_chart")[1]
+    assert "requested_chart at charts (added after the start)" in out
+
+
+def test_a_scorer_added_after_the_start_is_shown_only_when_asked_for(place, repo, capsys):
+    sealed_and_run(place, capsys)
+    before = call(place, capsys, "compare-experiment", "guide")[1]
+    assert "essential_visible" not in before
+
+    code, out, _ = call(place, capsys, "compare-experiment", "guide", "--also", "essential_visible",
+                        "--also", "unmatched_rows")
+
+    assert code == 0
+    named = [line for line in out.splitlines() if "essential_visible" in line or "unmatched_rows" in line]
+    assert named and all("(added after the start)" in line for line in named)
+    def of_the_sealed(text):  # Its comparisons, and its block in each setup's table.
+        return ([line for line in text.splitlines() if line.startswith("    requested_chart at charts")],
+                [block.split("\n  essential_visible")[0].split("\n  Attempts")[0]
+                 for block in text.split("\n  requested_chart at charts:\n")[1:]])
+
+    assert all(of_the_sealed(before)) and of_the_sealed(out) == of_the_sealed(before)
+    assert "  essential_visible at charts (added after the start):\n    Good results:" in out
+    assert conclude(place, capsys)[0] == 0
+    assert [one["method"] for one in read_conclusions(place / "series" / "guide")[0]["methods"]] == [
+        "requested_chart"]
+    code, _, err = call(place, capsys, "compare-experiment", "guide", "--also", "requested_chart")
+    assert code == 1 and "sealed with it" in err
 
 
 def test_a_changed_conclusion_keeps_the_earlier_one(place, repo, capsys):
@@ -126,17 +202,19 @@ def test_the_list(place, repo, capsys):
 @pytest.mark.when("that wording changes")
 @pytest.mark.parametrize("values, said", [
     ([(0, 1)] * 6, ""),
-    ([(1, 0)] * 6, "Good results on the target cases went DOWN, beyond luck (6 compared): they show no improvement."),
+    ([(1, 0)] * 6, "s: good results on the target cases went DOWN, beyond luck (6 compared): they show no "
+                   "improvement."),
     ([(0, 1)] * 6 + [(1, None)] * 2,
-     "Luck was ruled out for good results on 6 of 8 target cases only: the others couldn't be compared."),
-    ([(0, 1), (1, None)], "Luck wasn't ruled out for good results on the target cases (1 of 2 target cases compared)."),
+     "s: luck was ruled out for good results on 6 of 8 target cases only: the others couldn't be compared."),
+    ([(0, 1), (1, None)], "s: luck wasn't ruled out for good results on the target cases (1 of 2 target cases "
+                          "compared)."),
 ])
 def test_what_is_said_of_luck(monkeypatch, values, said):
     """`values` has (baseline, setup) good results for each target case."""
     planned = [PlannedRun(f"c{at}", "target", None, name, 1) for at in range(len(values)) for name in ("old", "new")]
     found = {(f"c{at}", name, 1): value for at, pair in enumerate(values) for name, value in zip(("old", "new"), pair)}
-    monkeypatch.setattr(compare, "_measures", lambda plan, methods: [compare.Measure(compare.GOOD_RESULT, "share",
-                                                                                     found)])
+    measure = compare.Measure("s, good results", "share", found, "s", True)
+    monkeypatch.setattr(compare, "_measures", lambda plan, methods: [measure])
 
     assert conclusion._luck(SimpleNamespace(runs=planned, baseline="old"), "new", []) == said
 

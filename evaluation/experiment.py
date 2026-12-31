@@ -105,7 +105,7 @@ class Plan:
     folder: Path | None  # The sealed folder; None for a plan that isn't sealed.
     sealed_at: str | None
     differs: dict = field(default_factory=dict)  # Of a sealed plan: by setup, what differs from the app's default.
-    methods: tuple = ()  # Of a sealed plan: what `methods_of` said at sealing.
+    methods: tuple | None = None  # Of a sealed plan: what `methods_of` said at sealing, which may be nothing.
 
 
 def load_plan(name: str, root: Path = EXPERIMENTS, *, setups: Path = SETUPS, cases: Path = CASES,
@@ -178,8 +178,8 @@ def load_plan(name: str, root: Path = EXPERIMENTS, *, setups: Path = SETUPS, cas
                                                   settings) for run in order}
     return Plan(name, data["question"], data.get("expect", ""), data.get("might_worsen", ""),
                 data.get("read_as", ""), float(cap), start, stop, baseline, planned,
-                _evaluators(data.get("evaluators", []), refuse), order, estimates, notes, made_by, allow,
-                None, None)
+                _evaluators(data.get("evaluators", []), refuse, sealed and sealed["methods"]), order, estimates,
+                notes, made_by, allow, None, None)
 
 
 def _file(name: str, root: Path) -> Path:
@@ -303,7 +303,7 @@ def open_series(name: str, root: Path = EXPERIMENTS, *, series: Path = SERIES, c
         return _as_sealed(folder, record)
     plan = load_plan(name, root, setups=folder / "setups", cases=cases, runs=runs, sealed=record)
     return replace(plan, folder=folder, sealed_at=record["sealed_at_utc"], differs=record.get("differs", {}),
-                   methods=tuple(record.get("methods", ())))
+                   methods=_kept(record))
 
 
 def _as_sealed(folder: Path, record: dict) -> Plan:
@@ -322,7 +322,12 @@ def _as_sealed(folder: Path, record: dict) -> Plan:
                 data.get("baseline", record["setups"][0]), dict.fromkeys(record["setups"]),
                 tuple(data.get("evaluators", [])), order, {}, (), made_by,
                 {(run.case, run.setup): stated for run in order}, folder, record["sealed_at_utc"],
-                record.get("differs", {}), tuple(record.get("methods", ())))
+                record.get("differs", {}), _kept(record))
+
+
+def _kept(record: dict) -> tuple | None:
+    """The methods a sealed folder says were kept, or None when it doesn't say."""
+    return tuple(record["methods"]) if "methods" in record else None
 
 
 def _made_line(case: str, run_id: str, source: Path) -> str:
@@ -611,12 +616,28 @@ def _order(chosen, repeats: dict[str, int]) -> tuple[PlannedRun, ...]:
     return tuple(order)
 
 
-def _evaluators(given, refuse) -> tuple[str, ...]:
-    """Each is an evaluator attached in evaluators.yaml, or a judge."""
+def _evaluators(given, refuse, kept=None) -> tuple[str, ...]:
+    """The evaluators and judges the file names. Refused when a scorer the experiment uses can't be loaded: those
+    named, or every attached evaluator when none is. A sealed experiment uses the methods it kept, `kept`, whatever
+    evaluators.yaml says now."""
     if not (isinstance(given, list) and all(isinstance(name, str) for name in given)):
         refuse("'evaluators' must be a list of names")
-    attached = [name for _, name, _ in load_evaluators()]
-    for name in given:
+    broken: list = []
+    sealed = kept_evaluators(kept or ())
+    attached = [name for _, name, _ in load_evaluators(broken=broken, also=sealed)]
+    if kept is None:
+        unusable = [(name, why) for _, name, why in broken if not given or name in given]
+    else:
+        unusable = [(name, why) for point, name, why in broken if (point, name) in sealed]
+        for name, kind, _ in kept:
+            if kind == "judge":
+                try:
+                    load_judge(name)
+                except Exception as error:
+                    unusable.append((name, f"{type(error).__name__}: {error}"))
+    if unusable:
+        refuse("; ".join(f"'{name}' can't be loaded ({why})" for name, why in unusable))
+    for name in given if kept is None else ():
         if name not in attached:
             try:
                 load_judge(name)
@@ -628,12 +649,19 @@ def _evaluators(given, refuse) -> tuple[str, ...]:
 
 def methods_of(named: tuple) -> list[list[str]]:
     """Each method a comparison uses, as [name, evaluator or judge, point]: the named ones, or every attached
-    evaluator and no judge when none is named."""
-    attached = load_evaluators()
-    named = named or tuple(name for _, name, _ in attached)
-    found = [[name, "evaluator", point] for point, name, _ in attached if name in named]
+    evaluator and no judge when none is named. An evaluator that can't be loaded is one of them all the same."""
+    broken: list = []
+    attached = [(point, name) for point, name, _ in load_evaluators(broken=broken)]
+    attached += [(point, name) for point, name, _ in broken]
+    named = named or tuple(name for _, name in attached)
+    found = [[name, "evaluator", point] for point, name in attached if name in named]
     return found + [[name, "judge", load_judge(name).POINT] for name in named
-                    if name not in [one for _, one, _ in attached]]
+                    if name not in [one for _, one in attached]]
+
+
+def kept_evaluators(methods) -> list[tuple[str, str]]:
+    """(point, name) of each evaluator among an experiment's methods."""
+    return [(point, name) for name, kind, point in methods or () if kind == "evaluator"]
 
 
 def _earlier(runs: Path) -> dict[str, list[list[dict]]]:

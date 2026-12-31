@@ -20,7 +20,7 @@ from pathlib import Path
 from src.workspace import atomic_json
 
 from . import code_version
-from .experiment import Plan, open_series, seal
+from .experiment import Plan, kept_evaluators, open_series, seal
 from .part_run import run_part
 from .running import MAX_COST_USD, run_case
 from .spending import recount, run_cost, total_text
@@ -267,7 +267,7 @@ def _start(plan: Plan, run, attempt: int, entered, runs: Path, cases: Path, scor
     """One run, through the same code as `run` or `part`."""
     given = dict(paid=True, max_cost=MAX_COST_USD, runs=runs, scores=scores, spending=spending, dataset=dataset,
                  experiment=f"{plan.name} {run.setup} r{run.repeat}", setup_name=run.setup,
-                 setups=plan.folder / "setups", entered=entered,
+                 setups=plan.folder / "setups", entered=entered, also=kept_evaluators(plan.methods),
                  series={"experiment": plan.name, "setup": run.setup, "repeat": run.repeat, "attempt": attempt})
     if run.source:
         run_part(str(run.source), start=plan.start, stop=plan.stop, allow=plan.allow[run.case, run.setup], **given)

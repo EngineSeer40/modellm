@@ -8,8 +8,11 @@ from pathlib import Path
 import duckdb
 import pytest
 
+from evaluation import scoring
 from evaluation.__main__ import main
 from evaluation.scoring import load_evaluators, open_run, read_scores, score
+
+pytestmark = pytest.mark.usefixtures("without_accuracy")
 
 ROOT = Path(__file__).parents[2]
 NO_FIELD = object()
@@ -96,13 +99,40 @@ def test_a_crash_is_an_error_and_other_scores_survive(tmp_path, monkeypatch):
     assert crashed["comment"] == "RuntimeError: broken evaluator"
     assert (passed["name"], passed["value"]) == ("row_key", "pass")
 
-    for text, named in (("results: [row_key, absent]\n", "absent"), ("nowhere: [row_key]\n", "nowhere")):
-        config.write_text(text)
-        with pytest.raises(ValueError, match=named):
-            load_evaluators(config)
-        with pytest.raises(ValueError, match=named):
-            score(run, tmp_path / "untouched", config)
+    config.write_text("results: [absent, row_key]\n")
+    with pytest.raises(ValueError, match="absent"):
+        load_evaluators(config)
+    broken: list = []
+    [passed], _, _ = score(run, tmp_path / "without", config, broken=broken)
+    assert passed["name"] == "row_key" and [one[:2] for one in broken] == [("results", "absent")]
+    config.write_text("nowhere: [row_key]\n")
+    with pytest.raises(ValueError, match="nowhere"):
+        score(run, tmp_path / "untouched", config)
     assert not (tmp_path / "untouched").exists()
+
+
+def test_an_evaluator_that_cant_be_loaded_is_named_and_its_scores_stay(tmp_path, monkeypatch, capsys):
+    run = make_run(tmp_path / "run", [(["month"], "SELECT 1 AS month")])
+    scores = tmp_path / "scores"
+    assert main(["score", str(run)], scores) == 0
+    before = [s for s in read_scores("run_1", scores) if s["name"] == "row_key"]
+    real = scoring.importlib.import_module
+
+    def faulty(name):
+        if name.endswith(".row_key"):
+            raise SyntaxError("a stray bracket")
+        return real(name)
+
+    monkeypatch.setattr(scoring.importlib, "import_module", faulty)
+    capsys.readouterr()
+
+    assert main(["score", str(run)], scores) == 1
+    out = capsys.readouterr().out
+    assert "results  row_key: not loaded, so not scored: SyntaxError: a stray bracket" in out
+    assert [s for s in read_scores("run_1", scores) if s["name"] == "row_key"] == before
+    assert main(["open", str(run)], scores) == 0
+    out = capsys.readouterr().out
+    assert "Not loaded: row_key: SyntaxError: a stray bracket" in out and "Score from row_key" in out
 
 
 def test_scores_are_read_back_by_a_new_process_and_replaced_by_version(tmp_path, monkeypatch):

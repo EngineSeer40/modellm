@@ -180,23 +180,46 @@ def method_metadata(method: dict) -> dict[str, str]:
             "own_choices": "yes" if method["own"] else "no"}
 
 
-def load_evaluators(config: Path = CONFIG) -> list[tuple]:
-    """(point, name, module) for each attached evaluator. Any unknown name or point is refused."""
+def check_reads(name: str, reads) -> None:
+    """Refuse a READS that a comparison can't use. The forms are those evaluators/__init__.py describes."""
+    if not (reads in ("higher", "lower", "share")
+            or isinstance(reads, dict) and all(one in ("good", "bad") for one in reads.values())):
+        raise ValueError(f"'{name}': READS must give answers as 'good' or 'bad', or be 'higher', 'lower' or "
+                         f"'share', not {reads!r}")
+
+
+def load_evaluators(config: Path | None = None, broken: list | None = None, also=()) -> list[tuple]:
+    """(point, name, module) for each attached evaluator, and for each (point, name) in `also` that isn't attached.
+
+    An unknown point is refused. An evaluator that can't be loaded is refused too, or with a list as `broken` is
+    added to it as (point, name, why) and the others are loaded.
+    """
+    config = config or CONFIG
     attached = yaml.safe_load(Path(config).read_text(encoding="utf-8")) or {}
-    loaded = []
+    wanted = []
     for point, names in attached.items():
         if point not in POINTS:
             raise ValueError(f"{config}: unknown point '{point}'; expected one of {', '.join(POINTS)}")
         if not isinstance(names, list):
             raise ValueError(f"{config}: point '{point}' needs a list of evaluator names")
-        for name in names:
-            try:
-                module = importlib.import_module(f"evaluation.evaluators.{name}")
-                module.VERSION, module.QUESTION, module.evaluate
-            except (ImportError, AttributeError) as error:
-                raise ValueError(f"{config}: unknown evaluator '{name}' ({error})") from error
+        wanted += [(point, name) for name in names]
+    wanted += [one for one in also if one not in wanted]
+    loaded = []
+    for point, name in wanted:
+        try:
+            module = importlib.import_module(f"evaluation.evaluators.{name}")
+            module.VERSION, module.QUESTION, module.evaluate
             load_method(name, module)
-            loaded.append((point, name, module))
+            if hasattr(module, "READS"):
+                check_reads(name, module.READS)
+        except Exception as error:  # Whatever is wrong with one, the others can still be used.
+            if broken is not None:
+                broken.append((point, name, f"{type(error).__name__}: {error}"))
+                continue
+            if isinstance(error, (ImportError, AttributeError)):
+                raise ValueError(f"{config}: unknown evaluator '{name}' ({error})") from error
+            raise
+        loaded.append((point, name, module))
     return loaded
 
 
@@ -221,11 +244,13 @@ def read_checks(run_id: str, scores: Path = SCORES) -> set[tuple[str, str, int]]
     return {tuple(check) for check in json.loads(path.read_text(encoding="utf-8"))} if path.is_file() else set()
 
 
-def score(folder: Path, scores: Path = SCORES, config: Path = CONFIG,
-          checked: set | None = None) -> tuple[list[dict], list[str], Path | None]:
-    """Run the attached evaluators. Returns the new scores, the points never reached, and the score file.
+def score(folder: Path, scores: Path = SCORES, config: Path | None = None, checked: set | None = None,
+          broken: list | None = None, also=()) -> tuple[list[dict], list[str], Path | None]:
+    """Run the attached evaluators, and those in `also` as (point, name). Returns the new scores, the points never
+    reached, and the score file.
 
     `checked` is given each check, as (name, point, version), that succeeded here and whose answers are saved.
+    `broken` is given each evaluator that couldn't be loaded, as (point, name, why); its stored scores stay.
     """
     record = load_record(folder)
     run_id = record["run_id"]
@@ -233,7 +258,8 @@ def score(folder: Path, scores: Path = SCORES, config: Path = CONFIG,
     kept, new, unreached, ran = read_scores(run_id, scores), [], [], False
     succeeded = set()
     before = kept
-    for point, name, module in load_evaluators(config):
+    broken = [] if broken is None else broken
+    for point, name, module in load_evaluators(config, broken, also):
         if not reached(record, point):
             if point not in unreached:
                 unreached.append(point)

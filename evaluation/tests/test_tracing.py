@@ -30,6 +30,8 @@ from src import agents, telemetry
 from .test_run import NAME, forbidden, nothing_billed, only_run, stand_ins  # noqa: F401  (fixtures)
 from .test_scoring import GOOD, KEY, OWN, make_run
 
+pytestmark = pytest.mark.usefixtures("without_accuracy")
+
 ITEM = f"factflow-cases-{NAME}"
 
 
@@ -366,7 +368,7 @@ def about_dbt(monkeypatch, attempt=1, data_type=None, value=True):
     module = SimpleNamespace(VERSION=1, METHOD=OWN, QUESTION="Was it right?", DATA_TYPE=data_type,
                              evaluate=lambda run: [("item", value, "why", {"agent": "dbt engineer",
                                                                           "attempt": attempt})])
-    monkeypatch.setattr(scoring, "load_evaluators", lambda config: [("results", "named", module)])
+    monkeypatch.setattr(scoring, "load_evaluators", lambda *args: [("results", "named", module)])
 
 
 def rescore(tmp_path, folder):
@@ -524,7 +526,7 @@ def test_a_score_file_made_again_deletes_only_what_a_check_no_longer_answers(tmp
     path.unlink()
     with monkeypatch.context() as broken:
         module = SimpleNamespace(VERSION=1, METHOD=OWN, QUESTION="?", evaluate=forbidden)
-        broken.setattr(scoring, "load_evaluators", lambda config: [("results", "row_key", module)])
+        broken.setattr(scoring, "load_evaluators", lambda *args: [("results", "row_key", module)])
         assert rescore(tmp_path, folder) == 1
     assert server.deleted == [] and earlier < set(server.scores)
     [error] = set(server.scores) - earlier

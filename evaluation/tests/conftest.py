@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from evaluation import __main__, spending
+from evaluation import __main__, scoring, spending
 from src import telemetry
 
 
@@ -58,3 +58,11 @@ def no_claude(tmp_path, monkeypatch):
     (folder / "claude").write_text("#!/bin/sh\nexit 1\n")
     (folder / "claude").chmod(0o755)
     monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+
+
+@pytest.fixture
+def without_accuracy(monkeypatch):
+    """The attached evaluators less `accuracy`, for tests of how scores are stored and sent that count them."""
+    real = scoring.load_evaluators
+    monkeypatch.setattr(scoring, "load_evaluators",
+                        lambda *args, **kwargs: [one for one in real(*args, **kwargs) if one[1] != "accuracy"])

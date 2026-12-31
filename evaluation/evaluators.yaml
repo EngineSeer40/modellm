@@ -3,6 +3,7 @@ models:
   - unmatched_rows
 results:
   - row_key
+  - accuracy
 charts:
   - essential_visible
   - requested_chart

@@ -16,7 +16,7 @@ from pathlib import Path
 from src.points import POINTS, RESULTS
 from src.workspace import atomic_json
 
-from .experiment import Plan, PlannedRun, methods_of, open_series
+from .experiment import Plan, PlannedRun, kept_evaluators, methods_of, open_series
 from .judging import cant_judge, load_judge, store_verdict, write_brief
 from .scoring import (CODE, ERROR, check_name, edit_mark, inherited, load_evaluators, load_record, reached,
                       read_checks, read_scores, score)
@@ -25,7 +25,7 @@ from .series import FAILED, FINISHED, read_journal
 # Why a run has no scores from a method in a comparison.
 NOT_SCORED, ERRORED, NOT_REACHED, INHERITED = "not scored", "error", "never reached", "inherited"
 LOST, MISSING, HIDDEN = "lost", "missing", "not all verdicts are in"
-NOT_LOADED = "no longer attached, or can't be loaded"
+NOT_LOADED = "can't be loaded"
 EVALUATOR, JUDGE = "evaluator", "judge"
 BRIEF_TIME = 946684800  # Every file and folder of a blind set is given this time, so that times show no order.
 
@@ -82,8 +82,8 @@ def _named(run: PlannedRun) -> str:
 
 
 def score_series(plan: Plan, runs: Path, scores: Path, send) -> int:
-    """Score every finished or failed run again with today's attached evaluators. `send` brings Langfuse up to date.
-    Returns the exit code."""
+    """Score every finished or failed run again with the evaluators the experiment was sealed with and those attached
+    today. `send` brings Langfuse up to date. Returns the exit code."""
     failed = False
     for run, entry in _made(plan):
         if not _ended(entry):
@@ -92,8 +92,9 @@ def score_series(plan: Plan, runs: Path, scores: Path, send) -> int:
         folder = Path(runs).resolve() / entry["run_id"]
         print(f"{_named(run)}  {entry['run_id']} ({entry['outcome']})")
         try:
-            checked = set()
-            new, unreached, _ = score(folder, scores, checked=checked)
+            checked, broken = set(), []
+            new, unreached, _ = score(folder, scores, checked=checked, broken=broken,
+                                      also=kept_evaluators(plan.methods))
             for name, point, version in sorted(checked):
                 answers = sum(check_name(s) == name and s["metadata"]["point"] == point for s in new)
                 print(f"  {point}  {name} v{version}: {answers} answer(s)")
@@ -103,6 +104,9 @@ def score_series(plan: Plan, runs: Path, scores: Path, send) -> int:
                     about = s["metadata"]
                     print(f"  {about['point']}  {check_name(s)} v{about['version']}: ERROR "
                           f"{' '.join(s['comment'].split())}")
+            for point, name, why in broken:
+                failed = True
+                print(f"  {point}  {name}: not loaded, so not scored: {' '.join(why.split())}")
             record = load_record(folder)
             for point in unreached:
                 why = INHERITED if inherited(record, point) else NOT_REACHED
@@ -115,17 +119,17 @@ def score_series(plan: Plan, runs: Path, scores: Path, send) -> int:
 
 
 def methods_used(plan: Plan) -> list[tuple]:
-    """(name, kind, point, module, why) for each method kept at sealing. For one no longer attached there, or that
-    can't be loaded, `module` is None and `why` says why."""
-    try:
-        attached, broken = {(name, point): module for point, name, module in load_evaluators()}, ""
-    except Exception as error:  # One evaluator that can't be loaded refuses the whole of evaluators.yaml.
-        attached, broken = {}, f"{type(error).__name__}: {error}"
+    """(name, kind, point, module, why) for each method kept at sealing, attached now or not. For one that can't be
+    loaded, or that now judges at another point, `module` is None and `why` says why."""
+    methods = methods_of(plan.evaluators) if plan.methods is None else plan.methods
+    broken: list = []
+    loaded = load_evaluators(broken=broken, also=kept_evaluators(methods))
+    attached = {(name, point): module for point, name, module in loaded}
+    failed = {(name, point): why for point, name, why in broken}
     found = []
-    for name, kind, point in plan.methods or methods_of(plan.evaluators):
+    for name, kind, point in methods:
         if kind == EVALUATOR:
-            module = attached.get((name, point))
-            why = broken or "evaluators.yaml doesn't attach it at this point"
+            module, why = attached.get((name, point)), failed.get((name, point), "")
         else:
             try:
                 module, why = load_judge(name), "it now judges at another point"

@@ -154,6 +154,16 @@ def outcomes(place) -> list[tuple]:
     return [(entry["place"], entry["outcome"]) for entry in journal(place)]
 
 
+def test_an_experiment_hands_each_run_its_sealed_evaluators(place, fake, monkeypatch):
+    write(place, {**PLAN, "evaluators": ["requested_chart"]})
+    run, given = fake(), []
+    monkeypatch.setattr(series, "run_case",
+                        lambda name, **more: given.append(more["also"]) or run(name, **more))
+
+    assert paid(place) == 0
+    assert given == [[("charts", "requested_chart")]] * 4
+
+
 def test_paid_runs_the_sealed_order_once(place, fake, capsys):
     write(place, PLAN)
     run = fake()
